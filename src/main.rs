@@ -261,6 +261,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_state(collector.clone())
         .route("/api/v1/traces", get(storage::recent))
         .route("/api/v1/analytics", get(analytics::report))
+        .route("/api/v1/analytics/traces", get(analytics::traces))
         .layer(axum::Extension(cache))
         .route("/api/v1/sessions", get(storage::sessions))
         .route("/api/v1/sessions/{id}", get(storage::turns))

@@ -210,16 +210,59 @@ def capture(output, executable, gateway=False):
             page.get_by_text("Analytics", exact=True).click()
             page.get_by_label("Analytics source").select_option("copilot")
             page.get_by_text("75,000", exact=True).wait_for()
+            page.get_by_label("Filter name").fill("Copilot today")
+            page.get_by_text("Save filter", exact=True).click()
             page.get_by_text("Local pricing", exact=False).click()
             page.locator(".rates input").first.fill("1")
             page.locator(".rates input").last.fill("2")
             page.locator(".metrics").get_by_text("$0.0774", exact=True).wait_for()
+            page.evaluate("window.scrollTo(0,0)")
             for name, width, height in [("analytics", 1400, 1200), ("analytics-mobile", 390, 2320)]:
                 page.set_viewport_size({"width": width, "height": height})
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 page.screenshot(path=output / f"{name}.png")
+            page.set_viewport_size({"width": 1400, "height": 1000})
+            page.locator(".volume .bars button").last.click()
+            page.get_by_text("Matching traces", exact=True).wait_for()
+            page.locator("aside button").filter(has_text="Agent interaction").nth(23).wait_for(state="attached")
+            assert page.locator("aside button").filter(has_text="Agent interaction").count() == 24
+            page.screenshot(path=output / "drilldown.png")
+            page.get_by_text("Back to analytics").click()
+            page.get_by_text("Explore 120 traces").click()
+            page.locator("aside").get_by_text("Next", exact=True).click()
+            page.get_by_text("Page 2", exact=True).wait_for()
+            page.locator("aside button").filter(has_text="Agent interaction").nth(19).wait_for(state="attached")
+            assert page.locator("aside button").filter(has_text="Agent interaction").count() == 20
+            page.get_by_text("Back to analytics").click()
+            page.get_by_label("Failed traces only").check()
+            page.get_by_text("Explore 10 traces").wait_for()
+            page.get_by_text("Copilot today", exact=True).click()
+            page.get_by_text("Explore 120 traces").wait_for()
+            page.get_by_label("Delete Copilot today").click()
+            page.route("**/api/v1/analytics?*", lambda route: route.fulfill(status=503), times=1)
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+            page.get_by_text("Refresh failed.", exact=False).wait_for()
+            page.get_by_text("Retry", exact=True).click()
+            page.get_by_text("Refresh failed.", exact=False).wait_for(state="hidden")
             page.get_by_label("Time range").select_option("1")
             page.locator(".metrics dd").first.get_by_text("24", exact=True).wait_for()
+            page.route("**/api/v1/analytics?*", lambda route: route.fulfill(status=503), times=1)
+            page.get_by_label("Time range").select_option("168")
+            page.get_by_text("Could not load analytics.", exact=False).wait_for()
+            page.get_by_text("Retry", exact=True).click()
+            page.get_by_text("Explore 120 traces").wait_for()
+            with Client(port=int(url.split(":")[-1]), models=["demo-model"]) as client:
+                for tokens in (5, None):
+                    with client.span("test", "LLM") as usage:
+                        usage["model"] = "demo-model"
+                        if tokens is not None:
+                            usage.update(input_tokens=tokens,output_tokens=0)
+            page.get_by_label("Analytics source").select_option("other")
+            page.get_by_text("1/2 complete", exact=True).wait_for()
+            page.get_by_text("Local pricing", exact=False).click()
+            page.locator(".rates input").first.fill("1")
+            page.locator(".rates input").last.fill("2")
+            page.get_by_text("Estimated cost · partial", exact=True).wait_for()
             with Client(port=int(url.split(":")[-1]), names=names) as client:
                 with client.span("research", "AGENT"):
                     for _ in range(205):

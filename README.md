@@ -133,8 +133,20 @@ Choose **Analytics** to compare the last hour, 24 hours, 7 days or 30 days.
 The authenticated API is `GET /api/v1/analytics?hours=24&source=other`.
 Allowed hour values are `1`, `24`, `168` and `720`; omit `source` for
 all sources, or select `copilot`, `claude`, `ollama`, `lmstudio` or `other`.
-The page refreshes every 30 seconds. Charts use local time; hover, focus or
-tap a bar to inspect that interval.
+Add `failed=true` for traces with any failed span. The page refreshes every
+30 seconds and marks stale snapshots when a refresh fails. Hover or focus a
+chart bar for local-time details. Select a populated bar or **Explore traces**
+to open matching traces in Explorer. **Back to analytics** restores the
+rolling filter. Use **Save filter** to name a source, rolling range and
+failure setting. Saving the same name replaces it; × removes it. Filter
+names and settings persist in this browser, not in SQLite.
+
+The authenticated `GET /api/v1/analytics/traces` endpoint takes `start`
+(inclusive) and `end` (exclusive) in Unix microseconds, optional `source`,
+`failed` and zero-based `page`. It returns `traces` and `more`. Each page
+contains up to 100 traces ordered newest first. Drill-down fixes the time
+bounds, not the database snapshot: late arrivals and retention can change
+the results. All charts open the traces in that interval, not just outliers.
 
 - The report uses all stored traces starting in the rolling window, not just
   Explorer's latest 100. The source filter follows Explorer's trace source.
@@ -147,6 +159,12 @@ tap a bar to inspect that interval.
   spans only. Explorer sums raw counts including parent agents, so its total
   can differ. Missing token counts add nothing. Tool rows count tool spans,
   not necessarily unique logical actions.
+- **Usage coverage** counts calls with both input and output fields (input
+  only for embeddings). Explicit zeros count as reported. Older records
+  without field-presence metadata have unknown coverage. Estimates are
+  marked partial if usage or rates are incomplete. Claude native input
+  includes cache reads and creation; standard GenAI counts are fallbacks,
+  not additional tokens. Previously discarded counts cannot be reconstructed.
 - Only exact model names from `--allow-models` are recorded. Python also
   requires `Client(models=[...])`; set `usage["model"]` on an LLM span,
   or use the LangChain callback with a model that reports its name. The

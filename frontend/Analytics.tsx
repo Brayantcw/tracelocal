@@ -6,7 +6,7 @@ type Bucket = {
 };
 type Operation = {
   source: string; kind: string; label: string | null; calls: number;
-  failures: number; input: number; output: number; latency: number;
+  failures: number; input: number; output: number; latency: number; complete: number; unknown: number;
 };
 export type Report = {
   start: number; end: number; buckets: number; summary: Bucket | null;
@@ -21,12 +21,47 @@ const num = (n: number) => n.toLocaleString();
 
 function estimate(model: Operation, rates: Rates) {
   const rate = rates[modelId(model)];
-  if (!model.label || !rate || !(model.input + model.output)) return null;
+  if (!model.label || !rate || !(model.input + model.output || model.complete)) return null;
   if (rate.some(v => !v.trim() || !Number.isFinite(Number(v)) || Number(v) < 0)) return null;
   return (model.input * Number(rate[0]) + model.output * Number(rate[1])) / 1_000_000;
 }
 
-function Trend({ report, metric }: { report: Report; metric: "volume" | "tokens" | "latency" }) {
+type Explore = (start: number, end: number) => void;
+export type View = {hours: number; source: string; failed: boolean};
+const filterKey = "tracelocal.analytics.filters.v1";
+type Saved = View & {name: string};
+
+function SavedViews({view, change, sources}: {view: View; change: (view: View) => void; sources: Record<string,string>}) {
+  const [name, setName] = useState("");
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState<Saved[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(filterKey) ?? "[]").filter((v: Saved) =>
+        typeof v.name === "string" && [1,24,168,720].includes(v.hours) &&
+        ["", "other", ...Object.keys(sources)].includes(v.source) && typeof v.failed === "boolean");
+    } catch { return []; }
+  });
+  function store(items: Saved[]) {
+    try {
+      localStorage.setItem(filterKey, JSON.stringify(items));
+      setSaved(items); setName(""); setError("");
+    } catch { setError("Could not save filters in this browser."); }
+  }
+  return <div className="saved-views">
+    <input aria-label="Filter name" placeholder="Name this filter" maxLength={48} value={name} onChange={e => setName(e.target.value)} />
+    <button disabled={!name.trim()} onClick={() => store([...saved.filter(s => s.name !== name.trim()), {...view, name: name.trim()}])}>
+      {saved.some(s => s.name === name.trim()) ? "Replace filter" : "Save filter"}
+    </button>
+    {saved.map(s => <div key={s.name}>
+      <button aria-pressed={s.source===view.source && s.hours===view.hours && s.failed===view.failed}
+        onClick={() => change({hours:s.hours,source:s.source,failed:s.failed})}>{s.name}</button>
+      <button aria-label={`Delete ${s.name}`} onClick={() => store(saved.filter(item => item !== s))}>×</button>
+    </div>)}
+    {error && <small role="alert">{error}</small>}
+  </div>;
+}
+
+function Trend({ report, metric, explore }: { report: Report; metric: "volume" | "tokens" | "latency"; explore: Explore }) {
   const [selected, choose] = useState<number>();
   const bins = Array.from({length: report.buckets}, (_, i) => report.series.find(b => b.bucket === i));
   const values = bins.map(b => !b ? [0,0] : metric === "volume" ? [b.traces-b.failures, b.failures]
@@ -49,7 +84,11 @@ function Trend({ report, metric }: { report: Report; metric: "volume" | "tokens"
     <div className="scale"><span>{metric === "latency" ? ms(max) : num(max)}</span><span>0</span></div>
     <div className="bars">
       {values.map(([a,b], i) => <button key={i} aria-pressed={index === i}
-        aria-label={`${time(i)}: ${describe(i)}`} onFocus={() => choose(i)} onClick={() => choose(i)}
+        aria-label={`${time(i)}: ${describe(i)}`} onFocus={() => choose(i)} onClick={() => {
+          choose(i);
+          const width = (report.end-report.start)/report.buckets;
+          if (bins[i]) explore(report.start + i*width, report.start + (i+1)*width);
+        }}
         onMouseEnter={() => choose(i)}>
         <span style={{height:`${b/max*100}%`}}/><span style={{height:`${a/max*100}%`}}/>
       </button>)}
@@ -59,10 +98,11 @@ function Trend({ report, metric }: { report: Report; metric: "volume" | "tokens"
   </article>;
 }
 
-export function Analytics({report, hours, source, sources, change}: {
-  report?: Report; hours: number; source: string; sources: Record<string,string>;
-  change: (hours: number, source: string) => void;
+export function Analytics({report, view, sources, change, explore, error, retry}: {
+  report?: Report; view: View; sources: Record<string,string>; error: string;
+  change: (view: View) => void; explore: Explore; retry: () => void;
 }) {
+  const {hours,source,failed} = view;
   const [rates, setRates] = useState<Rates>(() => {
     try { return JSON.parse(localStorage.getItem(priceKey) || "{}") ?? {}; } catch { return {}; }
   });
@@ -71,6 +111,8 @@ export function Analytics({report, hours, source, sources, change}: {
   const models = report?.operations.filter(o => o.kind !== "tool") ?? [];
   const tools = report?.operations.filter(o => o.kind === "tool") ?? [];
   const priced = models.filter(m => estimate(m, rates) !== null);
+  const pricedTokens = priced.reduce((n,m) => n+m.input+m.output,0);
+  const partial = models.some(m => m.complete < m.calls || estimate(m, rates) === null);
   function edit(m: Operation, i: number, value: string) {
     const id = modelId(m);
     const pair: [string,string] = [...(rates[id] ?? ["", ""])];
@@ -86,45 +128,55 @@ export function Analytics({report, hours, source, sources, change}: {
     <section className="heading">
       <h1>Analytics</h1>
       <div className="actions">
-        <select aria-label="Analytics source" value={source} onChange={e => change(hours,e.target.value)}>
+        <label><input type="checkbox" checked={failed} onChange={e => change({...view,failed:e.target.checked})}/>Failed traces only</label>
+        <select aria-label="Analytics source" value={source} onChange={e => change({...view,source:e.target.value})}>
           <option value="">All sources</option>
           {Object.entries(sources).map(([id,label]) => <option key={id} value={id}>{label}</option>)}
           <option value="other">SDK / OTLP</option>
         </select>
-        <select aria-label="Time range" value={hours} onChange={e => change(Number(e.target.value), source)}>
+        <select aria-label="Time range" value={hours} onChange={e => change({...view,hours:Number(e.target.value)})}>
           <option value={1}>Last hour</option><option value={24}>Last 24 hours</option>
           <option value={168}>Last 7 days</option><option value={720}>Last 30 days</option>
         </select>
       </div>
     </section>
-    {!report ? <section role="status">Loading analytics…</section> : !total ?
+    <section>
+      <SavedViews view={view} change={change} sources={sources} />
+      {error && <div role="alert" className="actions error">{report ? "Refresh failed. Showing the last snapshot." : "Could not load analytics."}<button onClick={retry}>Retry</button></div>}
+      {report && <div className="heading">
+        <small>As of {new Date(report.end/1000).toLocaleString()} · By trace start · Any failed span marks a trace failed</small>
+        {total && <button onClick={() => explore(report.start,report.end)}>Explore {num(total.traces)} traces</button>}
+      </div>}
+    </section>
+    {!report ? !error && <section role="status">Loading analytics…</section> : !total ?
       <section className="profile">No traces for this source and time range.</section> : <>
       <section>
         <dl className="metrics">
           <div><dt>Traces</dt><dd>{num(total.traces)}</dd><small>{num(total.failures)} failed</small></div>
           <div><dt>Success rate</dt><dd>{((1-total.failures/total.traces)*100).toFixed(1)}%</dd><small>Across all selected traces</small></div>
           <div><dt>Model tokens</dt><dd>{num(total.input+total.output)}</dd><small>{num(total.input)} in · {num(total.output)} out</small></div>
-          <div><dt>Estimated cost</dt><dd>{priced.length ? usd(priced.reduce((sum,m) => sum+estimate(m,rates)!,0)) : "—"}</dd>
-            <small>{priced.length} of {models.length} model groups priced</small></div>
+          <div><dt>Estimated cost{partial && priced.length > 0 && " · partial"}</dt><dd>{priced.length ? usd(priced.reduce((sum,m) => sum+estimate(m,rates)!,0)) : "—"}</dd>
+            <small>{num(pricedTokens)} of {num(total.input + total.output)} reported tokens priced</small></div>
         </dl>
         <div className="percentiles"><strong>Trace latency</strong>
           <span>P50 <b>{ms(total.p50)}</b></span><span>P95 <b>{ms(total.p95)}</b></span><span>P99 <b>{ms(total.p99)}</b></span>
         </div>
       </section>
-      {(["volume","latency","tokens"] as const).map(metric => <Trend key={metric} report={report} metric={metric} />)}
+      <section><small>Select a chart bar to open its traces in Explorer. Saved filters use rolling ranges and stay in this browser.</small></section>
+      {(["volume","latency","tokens"] as const).map(metric => <Trend key={metric} report={report} metric={metric} explore={explore} />)}
       {[{group: models, title: "Models"}, {group: tools, title: "Tools"}].map(({group,title}) => {
         const model = title === "Models";
         return <article className="comparison" key={title}>
           <h2>{title}</h2>
-          {model && <p>Reported LLM and embedding usage only. Parent agent totals are excluded.</p>}
+          {model && <p>Reported model and embedding usage only. Explorer and Sessions also count parent totals. Rows use each call’s source within the selected traces.</p>}
           {!group.length ? <p>No calls recorded.</p> : <div className="scroll">
             <table><thead><tr><th>Source · {model ? "model" : "tool"}</th><th>Calls</th><th>Failed</th><th>Mean latency</th>
-              {model && <><th>Input</th><th>Output</th><th>Est. USD</th></>}</tr></thead>
+              {model && <><th>Usage coverage</th><th>Input</th><th>Output</th><th>Est. USD</th></>}</tr></thead>
               <tbody>{group.map(m => {
                 const cost = estimate(m,rates);
                 return <tr key={modelId(m)}><td>{name(m)}{m.kind === "embedding" && " (embedding)"}</td><td data-label="Calls">{num(m.calls)}</td>
                   <td data-label="Failed" className={m.failures ? "error" : ""}>{num(m.failures)}</td><td data-label="Mean latency">{ms(m.latency)}</td>
-                  {model && <><td data-label="Input">{num(m.input)}</td><td data-label="Output">{num(m.output)}</td><td data-label="Est. USD">{cost === null ? "—" : usd(cost)}</td></>}</tr>;
+                  {model && <><td data-label="Usage coverage">{m.complete}/{m.calls} complete{m.unknown > 0 && ` · ${m.unknown} unknown`}</td><td data-label="Input">{num(m.input)}</td><td data-label="Output">{num(m.output)}</td><td data-label="Est. USD">{cost === null ? "—" : `${usd(cost)}${m.complete < m.calls ? " · partial" : ""}`}</td></>}</tr>;
               })}</tbody>
             </table>
           </div>}

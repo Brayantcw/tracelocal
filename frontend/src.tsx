@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Graph } from "./Graph";
 import type { Policy } from "./Access";
-import { Analytics, type Report } from "./Analytics";
+import { Analytics, type Report, type View } from "./Analytics";
 import { Gateway, providers, type GatewayData, type RequestMetrics } from "./Gateway";
 import { EventInspector, Timeline, filteredEvents, type EventSpan, type GraphEvent } from "./LangGraph";
 import "./style.css";
@@ -104,7 +104,7 @@ function Debugger({ trace, spans, initial }: { trace: Trace; spans: Span[]; init
   return <><article>
     <small>EXECUTION · {trace.trace_id}</small>
     <h2>{trace.name} <em>{ms(trace)}</em></h2>
-    <p>{trace.count - events.length} {trace.count - events.length === 1 ? "span" : "spans"}{events.length > 0 && ` · ${events.length} graph events`} · {focus?.gateway && !focus.gateway.usage_reported ? "Usage not reported" : `${trace.tokens.toLocaleString()} reported tokens`}</p>
+    <p>{trace.count - events.length} {trace.count - events.length === 1 ? "span" : "spans"}{events.length > 0 && ` · ${events.length} graph events`} · {focus?.gateway && !focus.gateway.usage_reported ? "Usage not reported" : `${trace.tokens.toLocaleString()} reported tokens across spans`}</p>
     {trace.count > 2000 && <p>Showing the first 2,000 spans.</p>}
     <div className="tabs">
       {["Graph", ...(events.length ? ["LangGraph"] : []), "Execution", "Conversation", "JSON"].map(name =>
@@ -189,10 +189,12 @@ function App() {
   const [activity, setActivity] = useState([]);
   const [gateway, setGateway] = useState<GatewayData>();
   const [report, setReport] = useState<Report>();
-  const [hours, setHours] = useState(24);
-  const [analyticsSource, setAnalyticsSource] = useState("");
+  const [view, setView] = useState<View>({hours:24,source:"",failed:false});
+  const [interval, setIntervalView] = useState<{start:number; end:number; page:number}>();
+  const [more, setMore] = useState(false);
+  const [retry, setRetry] = useState(0);
   const [source, setSource] = useState("");
-  const matches = (t: Trace) => (sessions || ((!failedOnly || t.failed) &&
+  const matches = (t: Trace) => (sessions || !!interval || ((!failedOnly || t.failed) &&
     (!source || t.source === source) &&
     `${t.name} ${t.trace_id}`.toLowerCase().includes(filter.trim().toLowerCase())));
   const visible = traces.filter(matches);
@@ -263,7 +265,7 @@ function App() {
           return;
         }
         if (page === "Analytics") {
-          const data = await read(`analytics?hours=${hours}&source=${analyticsSource}`,signal);
+          const data = await read(`analytics?hours=${view.hours}&source=${view.source}&failed=${view.failed}`,signal);
           if (!signal.aborted) setReport(data);
         } else if (page === "Gateway") {
           const data = await read("gateway", signal);
@@ -274,9 +276,11 @@ function App() {
         } else {
           const list: Session[] = sessions ? await read("sessions", signal) : [];
           const sid = list.find(g => g.session_id === session)?.session_id ?? list[0]?.session_id;
-          const runs: Trace[] = sessions ? (sid ? await read("sessions/" + sid, signal) : []) : await read("traces", signal);
+          const drill = interval ? await read(`analytics/traces?start=${interval.start}&end=${interval.end}&source=${view.source}&failed=${view.failed}&page=${interval.page}`,signal) : null;
+          const runs: Trace[] = drill ? drill.traces : sessions ? (sid ? await read("sessions/" + sid, signal) : []) : await read("traces", signal);
           const next = JSON.stringify([runs,list]);
           if (signal.aborted) return;
+          setMore(drill?.more ?? false);
           const results = runs.filter(matches);
           const run = results.find(t => t.trace_id === selected) ?? results[0];
           const history = sessions && chat && sid;
@@ -303,7 +307,7 @@ function App() {
       } catch (e) {
         if (!signal.aborted) { detailVersion = ""; expiry = 0; setSpans([]); setError((e as Error).message); }
       }
-      if (!signal.aborted) timer = window.setTimeout(refresh, Math.min(page === "Analytics" ? 30000 : 2000, expiry ? Math.max(250,expiry-Date.now()) : Infinity));
+      if (!signal.aborted) timer = window.setTimeout(refresh, Math.min(page === "Analytics" || interval ? 30000 : 2000, expiry ? Math.max(250,expiry-Date.now()) : Infinity));
     }
     function stop() {
       controller?.abort();
@@ -321,7 +325,13 @@ function App() {
     document.addEventListener("visibilitychange", visibility);
     refresh();
     return () => { stop(); document.removeEventListener("visibilitychange",visibility); };
-  }, [key, selected, failedOnly, filter, page, source, session, chat, hours, analyticsSource, policy]);
+  }, [key, selected, failedOnly, filter, page, source, session, chat, view, interval, retry, policy]);
+  function navigate(name: string, window?: typeof interval) {
+    setIntervalView(window);
+    setMore(false); setError("");
+    setPage(name); setTraces([]); setGroups([]); setSpans([]); openTrace("");
+    globalThis.scrollTo(0,0);
+  }
   function openTrace(id: string, span = "") {
     setChat(false);
     setInitial(span);
@@ -346,13 +356,12 @@ function App() {
       {key && <nav>
         {["Explorer", "Sessions", "Analytics", "Gateway", "Integrations"].map(name =>
           <button key={name} aria-pressed={page === name} onClick={() => {
-            if (page === name) return;
-            setPage(name); setTraces([]); setGroups([]); setSpans([]); openTrace("");
+            if (page !== name || interval) navigate(name);
           }}>{name}</button>)}
       </nav>}
       <span>Localhost · {policy?.capture ? "Redaction available" : "Metadata only"}</span>
       {key && <button className="logout" onClick={signOut}>Sign out</button>}</header>
-    {error && <p role="alert" className="error">{error}</p>}
+    {error && (page !== "Analytics" || !key) && <p role="alert" className="error">{error}</p>}
     {connecting ? <p role="status">Connecting to TraceLocal…</p> : !key ? <form onSubmit={e => {
       e.preventDefault();
       signIn(String(new FormData(e.currentTarget).get("key")).trim());
@@ -362,12 +371,19 @@ function App() {
       <p>Or enter TRACELOCAL_ADMIN_KEY. Agent keys cannot sign in.</p>
       <input type="password" name="key" aria-label="Local key" required autoComplete="off" />
       <button>Connect</button>
-    </form> : page === "Analytics" ? <Analytics report={report} hours={hours} sources={sources} source={analyticsSource}
-      change={(range, id) => {setReport(undefined); setHours(range); setAnalyticsSource(id);}} />
+    </form> : page === "Analytics" ? <Analytics report={report} view={view} sources={sources} error={error}
+      retry={() => {setError(""); setRetry(retry+1);}}
+      explore={(start,end) => navigate("Explorer",{start,end,page:0})}
+      change={next => {setReport(undefined); setError(""); setView(next);}} />
     : page === "Gateway" ? gateway && <Gateway data={gateway} localKey={key} explore={provider => {
       setSource(provider); setFailedOnly(false); setFilter(""); setPage("Explorer");
     }} /> : page === "Integrations" ? policy && <Integrations activity={activity} localKey={key} policy={policy} /> : <main className="workspace">
-      {sessions ? <section>
+      {interval ? <section className="heading drill">
+        <div><h1>Matching traces</h1>
+          <small>{sources[view.source as Source] ?? (view.source ? "SDK / OTLP" : "All sources")} · {view.failed ? "Failed only" : "All statuses"} · {new Date(interval.start/1000).toLocaleString()} – {new Date(interval.end/1000).toLocaleString()}</small>
+        </div>
+        <button onClick={() => navigate("Analytics")}>Back to analytics</button>
+      </section> : sessions ? <section>
         <div className="heading"><h1>Sessions</h1><small>Latest 100 sessions · Grouped by source and session ID</small>
           <button className="demo" disabled={creating} onClick={createDemo}>Create demo session</button>
         </div>
@@ -386,8 +402,12 @@ function App() {
         </div>}
       </section> : <Overview traces={traces} />}
       <aside>
-        <h2>{sessions ? "Session traces" : "Recent traces"}</h2>
-        {sessions ? <small>Latest 100 · Newest first</small> : <>
+        <h2>{interval ? "Trace results" : sessions ? "Session traces" : "Recent traces"}</h2>
+        {interval ? <div className="pagination">
+          <button disabled={!interval.page} onClick={() => navigate("Explorer",{...interval,page:interval.page-1})}>Previous</button>
+          <small>Page {interval.page+1}</small>
+          <button disabled={!more} onClick={() => navigate("Explorer",{...interval,page:interval.page+1})}>Next</button>
+        </div> : sessions ? <small>Latest 100 · Newest first</small> : <>
         <input type="search" placeholder="Search by name or ID" aria-label="Filter traces" value={filter} onChange={e => setFilter(e.target.value)} />
         <select aria-label="Source" value={source} onChange={e => setSource(e.target.value)}>
           <option value="">All sources</option>
@@ -407,6 +427,7 @@ function App() {
         <small>Latest 200 retained spans across the latest 100 traces · Select a span to open its graph</small>
         <Conversation turns={traces} spans={spans} inspect={(span, trace) => openTrace(trace, span)} />
       </article> : current ? <Debugger key={current.trace_id} initial={initial} trace={current} spans={currentSpans} />
+        : interval ? <article className="history"><h2>No traces on this page</h2><p>Return to Analytics to refresh the selection.</p></article>
         : sessions ? <article className="history"><h2>No session traces yet</h2><p>Start a new CLI session from Integrations or pass a UUID as session_id to the Python client. Ungrouped traces stay in Explorer.</p></article>
         : traces.length ? <article><h2>No matching traces</h2><p>Clear the search or change the failure filter.</p></article>
         : <article><h2>Waiting for traces</h2><p>Run the Python example or send OTLP to this server. Refreshes every two seconds.</p></article>}

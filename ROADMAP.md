@@ -28,6 +28,7 @@ inference local or disable a provider's own telemetry.
 | Gateway phase 4 | Optional OpenAI-compatible loopback gateway, SSE forwarding, model metrics and Explorer links | Observe Ollama and LM Studio requests without a tracing SDK or stored bodies |
 | Analytics phase 5 | Rolling 1h/24h/7d/30d reports, source filters, interactive trends, latency percentiles, model and tool comparisons, browser-local rates | Analyze history beyond the latest 100 traces without duplicating parent token totals |
 | Reliability phase 5.5 | Keep-alive SDK exporter, micro-batches, bounded waits and retries, loss counters, supervised listeners and write draining, report caching, visibility-aware polling and paged timelines | Reduce burst losses and redundant work without a separate broker |
+| Analytics review | Claude token fallback, usage and pricing coverage, refresh errors, named filters and chart-to-trace drill-down | Connect trends to individual runs without storing extra content |
 
 The Explorer shows the latest 100 traces and up to 2,000 spans per trace.
 Summary metrics use that recent window, not all-time traffic. Provider
@@ -103,8 +104,12 @@ API server.
    Nomic embeddings, plus isolated streaming and error tests. Consider
    provider health checks, optional upstream authentication and support
    for additional endpoint formats. Only explicitly routed calls are visible.
-5. **Phase 5 follow-ups.** Benchmark large historical reports, compare
-   periods and versions, and account for cache pricing and missing usage.
+5. **Phase 5 follow-ups.** Coalesce concurrent cold reports, benchmark
+   30-day peak memory, compare periods and account for cache pricing.
+   LangSmith-inspired candidates: [local alerts](https://docs.langchain.com/langsmith/alerts)
+   on saved filters, [review queues](https://docs.langchain.com/langsmith/annotation-queues)
+   with local scores, then [experiment comparison](https://docs.langchain.com/langsmith/compare-experiment-results)
+   over explicitly approved datasets. Do not retain expired conversations as examples.
 6. **Phase 6 candidate: desktop distribution.** Package the local dashboard
    and Rust service, with menu-bar access and OS-managed credentials.
 

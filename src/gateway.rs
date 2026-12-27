@@ -100,6 +100,8 @@ impl Observation {
             ] {
                 if let Some(n @ 0..=2_147_483_647) = usage.get(key).and_then(Value::as_i64) {
                     *dst = n;
+                    *self.span.usage_mask.get_or_insert(0) |=
+                        if key == "prompt_tokens" { 1 } else { 2 };
                     self.metrics.usage_reported = true;
                 }
             }
@@ -222,6 +224,7 @@ async fn forward(
             .body(body);
         observation = Some(Observation {
             span: Span {
+                usage_mask: Some(0),
                 trace_id: hex::encode(rand::random::<[u8; 16]>()),
                 id: hex::encode(rand::random::<[u8; 8]>()),
                 start: SystemTime::now()

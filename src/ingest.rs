@@ -137,7 +137,8 @@ impl Collector {
                         }
                         continue;
                     }
-                    let mut claude_tokens = [0; 4];
+                    let mut claude_tokens = [None; 4];
+                    let mut usage = 0;
                     if self.capture_enabled && capture {
                         row.content = crate::content::extract(&s, source);
                         if row.content.is_some() {
@@ -164,12 +165,21 @@ impl Collector {
                                     row.model = Some(model);
                                 }
                             }
-                            (key, Some(Value::IntValue(n @ 0..=2_147_483_647))) if claude_model => {
+                            (key, Some(Value::IntValue(n @ 0..=2_147_483_647)))
+                                if claude_model
+                                    && matches!(
+                                        key,
+                                        "input_tokens"
+                                            | "cache_read_tokens"
+                                            | "cache_creation_tokens"
+                                            | "output_tokens"
+                                    ) =>
+                            {
                                 match key {
-                                    "input_tokens" => claude_tokens[0] = n,
-                                    "cache_read_tokens" => claude_tokens[1] = n,
-                                    "cache_creation_tokens" => claude_tokens[2] = n,
-                                    "output_tokens" => claude_tokens[3] = n,
+                                    "input_tokens" => claude_tokens[0] = Some(n),
+                                    "cache_read_tokens" => claude_tokens[1] = Some(n),
+                                    "cache_creation_tokens" => claude_tokens[2] = Some(n),
+                                    "output_tokens" => claude_tokens[3] = Some(n),
                                     _ => {}
                                 }
                             }
@@ -181,11 +191,17 @@ impl Collector {
                             (
                                 "gen_ai.usage.input_tokens" | "llm.token_count.prompt",
                                 Some(Value::IntValue(n @ 0..=2_147_483_647)),
-                            ) => row.input = n,
+                            ) => {
+                                row.input = n;
+                                usage |= 1;
+                            }
                             (
                                 "gen_ai.usage.output_tokens" | "llm.token_count.completion",
                                 Some(Value::IntValue(n @ 0..=2_147_483_647)),
-                            ) => row.output = n,
+                            ) => {
+                                row.output = n;
+                                usage |= 2;
+                            }
                             (
                                 "openinference.span.kind" | "gen_ai.operation.name",
                                 Some(Value::StringValue(kind)),
@@ -207,8 +223,17 @@ impl Collector {
                         }
                     }
                     if claude_model {
-                        row.input = claude_tokens[..3].iter().sum();
-                        row.output = claude_tokens[3];
+                        // Generic GenAI input already includes cached tokens.
+                        if claude_tokens[0].is_some() || usage & 1 == 0 {
+                            row.input = claude_tokens[..3].iter().flatten().sum();
+                            if claude_tokens[0].is_some() {
+                                usage |= 1;
+                            }
+                        }
+                        if let Some(output) = claude_tokens[3] {
+                            row.output = output;
+                            usage |= 2;
+                        }
                     }
                     if let Some((name, kind)) = operation {
                         row.name = name.into();
@@ -224,6 +249,7 @@ impl Collector {
                         row.name = name.into();
                         row.kind = kind.into();
                     }
+                    row.usage_mask = Some(usage);
                     rows.push(row);
                 }
             }
@@ -320,6 +346,7 @@ pub async fn demo(State(c): State<Collector>) -> Result<axum::Json<String>, Stat
                 end: base + end * 1000,
                 input: if kind == "llm" { 25 } else { 0 },
                 output: if kind == "llm" { 6 } else { 0 },
+                usage_mask: Some(if kind == "llm" { 3 } else { 0 }),
                 expires: content.as_ref().map(|_| now / 1_000_000 + 86400),
                 content,
                 ..Default::default()

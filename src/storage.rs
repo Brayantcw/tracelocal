@@ -12,6 +12,8 @@ use tokio::sync::{mpsc, oneshot};
 
 #[derive(Default, FromRow, Serialize)]
 pub struct Span {
+    #[serde(skip)]
+    pub usage_mask: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -59,7 +61,7 @@ pub async fn open(path: &std::path::Path, days: u32) -> sqlx::Result<SqlitePool>
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&mut *tx)
         .await?;
-    if version > 7 {
+    if version > 8 {
         return Err(sqlx::Error::Protocol(
             "Database requires a newer TraceLocal release".into(),
         ));
@@ -125,6 +127,14 @@ pub async fn open(path: &std::path::Path, days: u32) -> sqlx::Result<SqlitePool>
               UPDATE traces SET received_at=unixepoch() WHERE trace_id=NEW.trace_id;
             END;
             PRAGMA user_version=7;",
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    if version < 8 {
+        sqlx::raw_sql(
+            "ALTER TABLE spans ADD COLUMN usage_mask INTEGER;
+            PRAGMA user_version=8;",
         )
         .execute(&mut *tx)
         .await?;
@@ -275,7 +285,7 @@ async fn commit(db: &SqlitePool, batch: &[Write]) -> sqlx::Result<()> {
     let mut tx = db.begin().await?;
     for job in batch {
         let mut query = sqlx::QueryBuilder::new(
-            "INSERT INTO spans (trace_id,id,parent,name,kind,start,end,failed,input,output,source,content,expires,session_id,graph,gateway,model) ",
+            "INSERT INTO spans (trace_id,id,parent,name,kind,start,end,failed,input,output,source,content,expires,session_id,graph,gateway,model,usage_mask) ",
         );
         query.push_values(&job.rows, |mut b, s| {
             b.push_bind(&s.trace_id)
@@ -294,7 +304,8 @@ async fn commit(db: &SqlitePool, batch: &[Write]) -> sqlx::Result<()> {
                 .push_bind(&s.session_id)
                 .push_bind(&s.graph)
                 .push_bind(&s.gateway)
-                .push_bind(&s.model);
+                .push_bind(&s.model)
+                .push_bind(s.usage_mask);
         });
         query.push(" ON CONFLICT(trace_id,id) DO NOTHING");
         query.build().persistent(false).execute(&mut *tx).await?;
@@ -361,7 +372,7 @@ pub async fn detail(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<Span>>, StatusCode> {
     sqlx::query_as(
-        "SELECT trace_id,id,parent,name,kind,start,end,failed,input,output,source,session_id,graph,gateway,model,
+        "SELECT trace_id,id,parent,name,kind,start,end,failed,input,output,source,session_id,graph,gateway,model,usage_mask,
         CASE WHEN expires>unixepoch() THEN content END AS content,
         CASE WHEN expires>unixepoch() THEN expires END AS expires
         FROM spans WHERE trace_id=? ORDER BY start, id LIMIT 2000",

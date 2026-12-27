@@ -17,7 +17,7 @@ pub struct Cache(Arc<Mutex<Reports>>);
 #[derive(Default)]
 struct Reports {
     generation: u64,
-    entries: HashMap<(i64, String), (Instant, serde_json::Value)>,
+    entries: HashMap<(i64, String, bool), (Instant, serde_json::Value)>,
 }
 
 impl Cache {
@@ -32,6 +32,8 @@ impl Cache {
 pub struct Filters {
     hours: Option<i64>,
     source: Option<String>,
+    #[serde(default)]
+    failed: bool,
 }
 
 #[derive(FromRow)]
@@ -104,6 +106,8 @@ struct Operation {
     kind: String,
     label: Option<String>,
     calls: i64,
+    complete: i64,
+    unknown: i64,
     failures: i64,
     input: i64,
     output: i64,
@@ -112,14 +116,14 @@ struct Operation {
 
 const WINDOW: &str = "WITH selected AS (
     SELECT trace_id, start, end-start AS duration, failed
-    FROM traces t WHERE start>=?1 AND start<?2 AND
+    FROM traces t WHERE start>=?1 AND start<?2 AND (?4=0 OR failed=1) AND
     (?3='' OR COALESCE((SELECT source FROM trace_sources WHERE trace_id=t.trace_id
         ORDER BY received DESC, source LIMIT 1), 'other')=?3)
 )";
 
 // Keep a single duration per trace, including traces with no model spans.
 const SERIES: &str = "
-SELECT (t.start-?1)/?4 AS bucket, sum(t.failed) AS failures,
+SELECT (t.start-?1)/?5 AS bucket, sum(t.failed) AS failures,
        coalesce(sum((SELECT sum(input) FROM spans WHERE trace_id=t.trace_id AND kind IN ('llm','embedding'))),0) AS input,
        coalesce(sum((SELECT sum(output) FROM spans WHERE trace_id=t.trace_id AND kind IN ('llm','embedding'))),0) AS output,
        json_group_array(t.duration) AS durations
@@ -130,10 +134,60 @@ SELECT s.source,s.kind,
     CASE WHEN s.kind='tool' THEN s.name
          ELSE coalesce(s.model,nullif(json_extract(s.gateway,'$.model'),'Unlisted model')) END AS label,
     count(*) AS calls, sum(s.failed) AS failures, sum(s.input) AS input, sum(s.output) AS output,
+    sum(CASE WHEN s.usage_mask=3 OR (s.kind='embedding' AND s.usage_mask=1) THEN 1 ELSE 0 END) AS complete,
+    sum(CASE WHEN s.usage_mask IS NULL AND coalesce(json_extract(s.gateway,'$.usage_reported'),1)=1 THEN 1 ELSE 0 END) AS unknown,
     avg(s.end-s.start)/1000.0 AS latency
 FROM selected t JOIN spans s ON t.trace_id=s.trace_id
 WHERE s.kind IN ('llm','embedding','tool')
 GROUP BY s.source,s.kind,label ORDER BY calls DESC,s.source,label";
+
+fn validate_source(source: &str) -> Result<(), StatusCode> {
+    match source {
+        "" | "other" | "ollama" | "lmstudio" | "copilot" | "claude" => Ok(()),
+        _ => Err(StatusCode::BAD_REQUEST),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Interval {
+    start: i64,
+    end: i64,
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    failed: bool,
+    #[serde(default)]
+    page: u32,
+}
+
+pub async fn traces(
+    State(db): State<SqlitePool>,
+    Query(q): Query<Interval>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    validate_source(&q.source)?;
+    if q.start < 0 || q.end <= q.start || q.end - q.start > 30 * 86_400_000_000 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let sql = format!(
+        "{WINDOW}
+        SELECT t.*, st.session_id, COALESCE((SELECT source FROM trace_sources
+          WHERE trace_id=t.trace_id ORDER BY received DESC, source LIMIT 1),'other') AS source
+        FROM selected JOIN traces t USING(trace_id) LEFT JOIN session_traces st USING(trace_id)
+        ORDER BY t.start DESC,t.trace_id LIMIT 101 OFFSET ?5"
+    );
+    let mut rows = sqlx::query_as::<_, crate::storage::Trace>(&sql)
+        .bind(q.start)
+        .bind(q.end)
+        .bind(q.source)
+        .bind(q.failed)
+        .bind(i64::from(q.page) * 100)
+        .fetch_all(&db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let more = rows.len() > 100;
+    rows.truncate(100);
+    Ok(Json(serde_json::json!({"traces":rows,"more":more})))
+}
 
 pub async fn report(
     State(db): State<SqlitePool>,
@@ -149,13 +203,8 @@ pub async fn report(
         _ => return Err(StatusCode::BAD_REQUEST),
     };
     let source = filters.source.unwrap_or_default();
-    if !matches!(
-        source.as_str(),
-        "" | "other" | "ollama" | "lmstudio" | "copilot" | "claude"
-    ) {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    let key = (hours, source.clone());
+    validate_source(&source)?;
+    let key = (hours, source.clone(), filters.failed);
     let generation = {
         let reports = cache.0.lock().unwrap();
         if let Some((at, report)) = reports.entries.get(&key)
@@ -178,6 +227,7 @@ pub async fn report(
         .bind(start)
         .bind(end)
         .bind(&source)
+        .bind(filters.failed)
         .bind(width)
         .fetch_all(&mut *tx)
         .await
@@ -186,6 +236,7 @@ pub async fn report(
         .bind(start)
         .bind(end)
         .bind(source)
+        .bind(filters.failed)
         .fetch_all(&mut *tx)
         .await
         .map_err(error)?;

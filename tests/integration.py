@@ -142,6 +142,19 @@ class Integration(unittest.TestCase):
         self.assertEqual(sum(b["traces"] for b in report["series"]), 120)
         model, = report["operations"]
         self.assertEqual((model["label"], model["calls"]), ("demo-model", 120))
+        self.assertEqual(model["complete"], 120)
+        interval = f"{path}/traces?start={report['start']}&end={report['end']}&source=copilot"
+        first = json.loads(self.request(interval)[1])
+        second = json.loads(self.request(interval + "&page=1")[1])
+        self.assertTrue(first["more"])
+        self.assertFalse(second["more"])
+        self.assertEqual(len({t["trace_id"] for t in first["traces"]+second["traces"]}),120)
+        failed = json.loads(self.request(interval + "&failed=true")[1])["traces"]
+        self.assertTrue(all(t["failed"] for t in failed))
+        self.assertEqual(len(failed), json.loads(self.request(path+"?failed=true")[1])["summary"]["traces"])
+        self.assertEqual(len(failed),10)
+        self.assertEqual(self.request(interval,key="")[0],401)
+        self.assertEqual(self.request(path+"/traces?start=5&end=5")[0],400)
         self.assertEqual(json.loads(self.request(path + "?hours=1")[1])["summary"]["traces"], 24)
         self.assertIsNone(json.loads(self.request(path + "?source=other")[1])["summary"])
         with Client(port=self.http, models=[MARKER]) as client:
@@ -151,6 +164,29 @@ class Integration(unittest.TestCase):
         self.assertIsNone(report["operations"][0]["label"])
         self.assertNotIn(MARKER, str(report))
         self.assertEqual(json.loads(self.request(path)[1])["summary"]["traces"], 121)
+
+    def test_claude_fallback_and_coverage(self):
+        request = ExportTraceServiceRequest()
+        spans = request.resource_spans.add().scope_spans.add().spans
+        start = time.time_ns() // 1000 - 1000000
+        generic = {"gen_ai.usage.input_tokens": 11, "gen_ai.usage.output_tokens": 7}
+        for i, attrs in enumerate([
+            generic, {**generic,"input_tokens":3,"cache_read_tokens":1,"output_tokens":0},
+            {"input_tokens":0,"output_tokens":0}, {}, {"input_tokens":1},
+            {**generic,"cache_read_tokens":5},
+        ]):
+            span = spans.add(trace_id=(i+1).to_bytes(16),span_id=b"s"*8,name="claude_code.llm_request",
+                             start_time_unix_nano=(start+i)*1000,end_time_unix_nano=(start+i+100)*1000)
+            for field, value in attrs.items():
+                span.attributes.add(key=field).value.int_value = value
+        self.assertEqual(self.request("/v1/traces",request.SerializeToString())[0],200)
+        report = json.loads(self.request("/api/v1/analytics?source=claude")[1])
+        model, = report["operations"]
+        self.assertEqual((model["input"],model["output"]), (27,14))
+        self.assertEqual((model["calls"],model["complete"],model["unknown"]),(6,4,0))
+        path = f"/api/v1/analytics/traces?source=claude&start={start+1}&end={start+3}"
+        rows = json.loads(self.request(path)[1])["traces"]
+        self.assertEqual([t["start"] for t in rows],[start+2,start+1])
 
     def test_sigterm_waits_for_active_export(self):
         body = analytics_samples()

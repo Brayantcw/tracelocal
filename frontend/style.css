@@ -91,6 +91,15 @@ code { text-align: right }
 .demo:disabled { opacity: .6 }
 .analytics { grid-template-columns: repeat(3, minmax(0,1fr)); max-width: 1360px; gap: 16px }
 .analytics select { width: auto; margin: 0 }
+.saved-views, .saved-views > div { display: flex; align-items: center; flex-wrap: wrap; gap: 6px }
+.saved-views { margin-bottom: 12px }
+.saved-views input { width: 175px; padding: 8px; font-size: 14px }
+.pagination { display: flex; gap: 6px; align-items: center; justify-content: space-between }
+.saved-views button, .analytics .heading button, .drill button, .pagination button, .analytics .actions button { width: auto; margin: 0; padding: 8px 11px; color: #116c65; font-weight: 600; font-size: 14px; background: white }
+.saved-views button { max-width: 230px; overflow-wrap: anywhere }
+.saved-views button:disabled, .pagination button:disabled { color: #627283; cursor: default; background: #f4f7fa }
+.drill { gap: 8px }
+.analytics > section > small { margin: 0 }
 .analytics .heading { gap: 12px }
 .analytics .metrics { margin: 0 }
 .analytics .metrics small { margin-bottom: 0 }
