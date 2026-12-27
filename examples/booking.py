@@ -109,8 +109,9 @@ def main():
     parser.add_argument("--interactive", action="store_true", help="Enter requests instead of running the scripted demo")
     parser.add_argument("--port", type=int, default=4318)
     args = parser.parse_args()
-    if not os.environ.get("TRACELOCAL_KEY"):
-        os.environ["TRACELOCAL_KEY"] = getpass.getpass("TraceLocal key (Integrations > Copy local key): ")
+    variable = "TRACELOCAL_CAPTURE_KEY" if args.redacted else "TRACELOCAL_KEY"
+    if not os.environ.get(variable):
+        os.environ[variable] = getpass.getpass(f"{variable} (copy from Integrations): ")
     session = uuid.uuid4()
     model = ChatOllama(model="qwen2.5:0.5b", base_url="http://127.0.0.1:11434",
                        temperature=0, num_ctx=2048, num_predict=96)

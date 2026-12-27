@@ -20,7 +20,7 @@ use tonic::{Request, Response, Status};
 pub struct Collector {
     pub models: Arc<HashSet<String>>,
     pub fields: Arc<HashSet<String>>,
-    pub key: Arc<str>,
+    pub capture_enabled: bool,
     pub names: Arc<HashSet<String>>,
     pub sender: mpsc::Sender<Write>,
 }
@@ -138,8 +138,8 @@ impl Collector {
                         continue;
                     }
                     let mut claude_tokens = [0; 4];
-                    if capture {
-                        row.content = crate::content::extract(&s, source, &self.key);
+                    if self.capture_enabled && capture {
+                        row.content = crate::content::extract(&s, source);
                         if row.content.is_some() {
                             row.expires = Some(
                                 std::time::SystemTime::now()
@@ -307,7 +307,7 @@ pub async fn demo(State(c): State<Collector>) -> Result<axum::Json<String>, Stat
             ),
         ];
         for (name, kind, span_id, parent, start, end, body) in entries {
-            let content = (body[0].is_object()).then(|| body.to_string());
+            let content = (c.capture_enabled && body[0].is_object()).then(|| body.to_string());
             rows.push(Span {
                 session_id: Some(session.clone()),
                 source: "other".into(),

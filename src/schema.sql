@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS traces (
 CREATE INDEX IF NOT EXISTS recent ON traces(start DESC);
 
 CREATE TRIGGER IF NOT EXISTS summarize AFTER INSERT ON spans BEGIN
-    INSERT INTO traces VALUES (
+    INSERT INTO traces (trace_id,name,start,end,failed,tokens,count) VALUES (
         NEW.trace_id, CASE WHEN NEW.parent = '' THEN NEW.name ELSE 'operation' END,
         NEW.start, NEW.end, NEW.failed, NEW.input + NEW.output, 1
     )

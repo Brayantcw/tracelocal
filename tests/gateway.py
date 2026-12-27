@@ -56,11 +56,13 @@ class GatewayTest(unittest.TestCase):
         threading.Thread(target=self.provider.serve_forever, daemon=True).start()
         port = str(self.provider.server_port)
         self.key = secrets.token_hex(24)
+        self.reader = secrets.token_hex(24)
         server = subprocess.Popen([
             "target/debug/tracelocal", "--db", str(self.directory / "test.sqlite"),
             "--http-port", "0", "--grpc-port", "0", "--gateway-port", "0",
             "--ollama-port", port, "--lmstudio-port", port, "--allow-models", "demo",
-        ], stdout=subprocess.PIPE, text=True, env={**os.environ, "TRACELOCAL_KEY": self.key})
+        ], stdout=subprocess.PIPE, text=True, env={**os.environ, "TRACELOCAL_GATEWAY_KEY": self.key,
+            "TRACELOCAL_READ_KEY": self.reader, "TRACELOCAL_ADMIN_KEY":secrets.token_hex(24)})
         self.addCleanup(server.stdout.close)
         self.addCleanup(server.wait, 5)
         self.addCleanup(server.terminate)
@@ -70,7 +72,7 @@ class GatewayTest(unittest.TestCase):
     def read(self, path):
         conn = http.client.HTTPConnection(self.host, timeout=4)
         try:
-            conn.request("GET", "/api/v1/" + path, headers={"x-tracelocal-key": self.key})
+            conn.request("GET", "/api/v1/" + path, headers={"x-tracelocal-key": self.reader})
             return json.load(conn.getresponse())
         finally:
             conn.close()
@@ -83,6 +85,16 @@ class GatewayTest(unittest.TestCase):
             headers["Authorization"] = f"Bearer {self.key}"
         conn.request("POST", path, json.dumps({"model": model, "input": MARKER}), headers)
         return conn.getresponse()
+
+    def test_separate_gateway_models(self):
+        for model in ("demo", MARKER):
+            self.post("/ollama/v1/embeddings", model).read()
+        for _ in range(60):
+            models = self.read("gateway")["models"]
+            if len(models) == 2:
+                break
+            time.sleep(.03)
+        self.assertEqual({m["model"]: m["requests"] for m in models}, {"demo": 1, "Unlisted model": 1})
 
     def test_live_forwarding_and_storage(self):
         self.assertEqual(self.post("/ollama/v1/completions", authorized=False).status, 401)

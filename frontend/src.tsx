@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Graph } from "./Graph";
+import type { Policy } from "./Access";
 import { Analytics, type Report } from "./Analytics";
 import { Gateway, providers, type GatewayData, type RequestMetrics } from "./Gateway";
 import { EventInspector, Timeline, filteredEvents, type EventSpan, type GraphEvent } from "./LangGraph";
@@ -163,6 +164,7 @@ const sessionName = "tracelocal.session";
 function App() {
   const [key, setKey] = useState(() => launchCode ? "" : sessionStorage.getItem(sessionName) ?? "");
   const [connecting, setConnecting] = useState(Boolean(launchCode));
+  const [policy, setPolicy] = useState<Policy>();
   const [error, setError] = useState("");
   const [traces, setTraces] = useState<Trace[]>([]);
   const [selected, select] = useState("");
@@ -188,26 +190,34 @@ function App() {
     `${t.name} ${t.trace_id}`.toLowerCase().includes(filter.trim().toLowerCase())));
   const visible = traces.filter(matches);
   const current = visible.find(t => t.trace_id === selected) ?? visible[0];
-  useEffect(() => {
-    if (!launchCode) return;
-    async function signIn() {
+  async function signIn(admin?: string) {
+      setConnecting(true);
       try {
-        const response = await fetch("/api/v1/launch", {
+        const response = await fetch(admin ? "/api/v1/login" : "/api/v1/launch", {
           method: "POST", cache: "no-store", redirect: "error",
-          headers: {"x-tracelocal-launch": launchCode!}
+          headers: admin ? {"x-tracelocal-key": admin} : {"x-tracelocal-launch": launchCode!}
         });
         if (!response.ok) throw Error();
         const token = await response.text();
         sessionStorage.setItem(sessionName, token);
         setKey(token);
       } catch {
-        setError("Automatic sign-in failed. The launch link may have expired or already been used.");
+        setError(admin ? "Invalid dashboard key." : "Automatic sign-in failed. The launch link may have expired or already been used.");
       } finally {
         setConnecting(false);
       }
     }
-    signIn();
+  useEffect(() => {
+    if (launchCode) signIn();
   }, []);
+  async function signOut() {
+    try {
+      await fetch("/api/v1/logout", {method:"POST",headers:{"x-tracelocal-key":key}});
+    } finally {
+      sessionStorage.removeItem(sessionName);
+      location.replace(location.pathname);
+    }
+  }
   useEffect(() => {
     if (!key) return;
     const controller = new AbortController();
@@ -220,17 +230,25 @@ function App() {
       if (response.status === 401) {
         sessionStorage.removeItem(sessionName);
         setKey("");
+        setPolicy(undefined);
+        setGroups([]);
+        setSpans([]);
         setTraces([]);
         setActivity([]);
         setGateway(undefined);
         setReport(undefined);
-        throw Error("The local key is invalid or the server restarted. Reopen TraceLocal.command to sign in.");
+        throw Error("Session expired. Reopen TraceLocal.command to sign in.");
       }
       if (!response.ok) throw Error("Cannot read traces.");
       return response.json();
     }
     async function refresh() {
       try {
+        if (!policy) {
+          const settings = await read("access");
+          if (!signal.aborted) setPolicy(settings);
+          return;
+        }
         if (page === "Analytics") {
           const data = await read(`analytics?hours=${hours}&source=${analyticsSource}`);
           if (!signal.aborted) setReport(data);
@@ -262,7 +280,7 @@ function App() {
     }
     refresh();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [key, selected, failedOnly, filter, page, source, session, chat, hours, analyticsSource]);
+  }, [key, selected, failedOnly, filter, page, source, session, chat, hours, analyticsSource, policy]);
   function openTrace(id: string, span = "") {
     setChat(false);
     setInitial(span);
@@ -291,22 +309,23 @@ function App() {
             setPage(name); setTraces([]); setGroups([]); setSpans([]); openTrace("");
           }}>{name}</button>)}
       </nav>}
-      <span>Localhost · Metadata by default</span></header>
+      <span>Localhost · {policy?.capture ? "Redaction available" : "Metadata only"}</span>
+      {key && <button className="logout" onClick={signOut}>Sign out</button>}</header>
     {error && <p role="alert" className="error">{error}</p>}
     {connecting ? <p role="status">Connecting to TraceLocal…</p> : !key ? <form onSubmit={e => {
       e.preventDefault();
-      setKey(String(new FormData(e.currentTarget).get("key")).trim());
+      signIn(String(new FormData(e.currentTarget).get("key")).trim());
     }}>
       <h2>Open trace explorer</h2>
       <p>On macOS, double-click <strong>TraceLocal.command</strong> again to open a signed-in tab. Your running server stays online.</p>
-      <p>Or enter the local key from Integrations or TRACELOCAL_KEY.</p>
+      <p>Or enter TRACELOCAL_ADMIN_KEY. Agent keys cannot sign in.</p>
       <input type="password" name="key" aria-label="Local key" required autoComplete="off" />
       <button>Connect</button>
     </form> : page === "Analytics" ? <Analytics report={report} hours={hours} sources={sources} source={analyticsSource}
       change={(range, id) => {setReport(undefined); setHours(range); setAnalyticsSource(id);}} />
     : page === "Gateway" ? gateway && <Gateway data={gateway} localKey={key} explore={provider => {
       setSource(provider); setFailedOnly(false); setFilter(""); setPage("Explorer");
-    }} /> : page === "Integrations" ? <Integrations activity={activity} localKey={key} /> : <main className="workspace">
+    }} /> : page === "Integrations" ? policy && <Integrations activity={activity} localKey={key} policy={policy} /> : <main className="workspace">
       {sessions ? <section>
         <div className="heading"><h1>Sessions</h1><small>Latest 100 sessions · Grouped by source and session ID</small>
           <button className="demo" disabled={creating} onClick={createDemo}>Create demo session</button>

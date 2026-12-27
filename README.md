@@ -19,12 +19,55 @@ It requests a new single-use code through a Unix socket in the private
 application data directory, without restarting the server or rotating keys.
 The running mode stays unchanged; stop the server first to change launch flags.
 
-**Integrations → Copy local key** copies the current tab's credential for
-agents. With automatic sign-in, that key grants read and write access only
-until the server restarts. Keep the Terminal window open; press
-Ctrl+C to stop. The launcher does not insert sample data. To reuse a key
-shared with your agents, run `./TraceLocal.command` from a shell with
-`TRACELOCAL_KEY` already exported. Only run one server on the default ports.
+Dashboard sessions expire after eight hours by default (`--session-minutes`
+on the binary, 1–1440). **Sign out** revokes this tab's session. Server
+restarts invalidate all dashboard sessions. Keep the Terminal window open;
+press Ctrl+C to stop.
+
+## Access, capture and retention
+
+**Upgrade:** replace previously shared keys. The old `TRACELOCAL_KEY` is
+now ingestion-only. Server credentials must be distinct random alphanumeric
+strings of at least 32 characters. Generate each separately with
+`openssl rand -hex 24`. Never give the dashboard credential to an agent.
+
+| Access | Server environment override | Where to get a runtime key |
+| --- | --- | --- |
+| Dashboard sign-in and administration | `TRACELOCAL_ADMIN_KEY` | Use the launcher for automatic sign-in |
+| Metadata ingestion (HTTP/gRPC) | `TRACELOCAL_KEY` | Integrations → Copy ingestion key |
+| Redacted ingestion (HTTP/gRPC) | `TRACELOCAL_CAPTURE_KEY` | Integrations → enable redacted mode → Copy capture key |
+| Gateway requests only | `TRACELOCAL_GATEWAY_KEY` | Gateway → Copy gateway key |
+| GET APIs including retained messages | `TRACELOCAL_READ_KEY` | Integrations → Read-only API access |
+
+**Metadata-only is enforced by default.** To permit redacted exports,
+stop the server and start `./TraceLocal.command --allow-redacted` (add
+`--gateway` if needed). Each client must also choose redacted mode and
+use its separate capture key. Returning to locked mode prevents new
+content writes; previously retained content keeps its original expiration.
+
+**Rotate** replaces one scope's shared key immediately for new requests.
+Update all clients sharing that scope. By default keys are generated in
+memory and replaced on restart. If supplying environment overrides, also
+replace them at their source before restarting or the old keys return.
+On macOS `./TraceLocal.command --keychain` stores ingestion and gateway
+keys in the login Keychain instead (service `com.tracelocal.integration.v1`).
+Do not set environment overrides for these two keys in Keychain mode.
+Use the standalone demo scripts rather than launcher demo flags in this mode.
+The launcher trusts the current OS account; it does not isolate processes
+running as the same user. Clipboard history can retain copied keys.
+
+**Retention:** at startup and once per minute, delete whole traces 30
+days after first receipt and clear expired content after 24 hours. Legacy
+traces use their recorded end time capped at migration time. Older traces
+are deleted at upgrade. Set `--retention-days` on the binary (1–3650) to
+change the window. Session and source summaries track remaining traces.
+Data older than the threshold can stay on disk until the next cleanup.
+
+**Storage:** SQLite is not encrypted by TraceLocal. Use OS disk encryption
+(on macOS check `fdesetup status` and System Settings → Privacy & Security
+→ FileVault) and encrypted backups with their own retention policy. Disk
+encryption does not protect against processes in an unlocked account.
+Logical cleanup is not secure erasure of WAL pages, snapshots or backups.
 
 Docker is not required. The native process keeps both listeners on loopback
 and persists SQLite under your user account. A container would need separate
@@ -63,7 +106,8 @@ In one terminal, from the project root:
 
 ```sh
 export TRACELOCAL_KEY="$(openssl rand -hex 24)"
-./target/release/tracelocal --allow-names research,lookup,summarize &
+admin="$(openssl rand -hex 24)"
+TRACELOCAL_ADMIN_KEY="$admin" ./target/release/tracelocal --allow-names research,lookup,summarize &
 server_pid=$!
 ```
 
@@ -71,17 +115,17 @@ Once the server prints its address, use the same terminal:
 
 ```sh
 .venv/bin/python examples/demo.py
-printf '%s' "$TRACELOCAL_KEY" | pbcopy  # macOS
+printf '%s' "$admin" | pbcopy  # macOS
+unset admin
 open http://127.0.0.1:4318
 ```
 
-Paste the key into the dashboard. On other platforms use the same key in
-your browser and SDK environment. The dashboard polls every two seconds,
+Paste the admin key into the dashboard. The dashboard polls every two seconds,
 showing the latest 100 traces and up to 2,000 spans per trace. Token totals
 sum all reported counts, so avoid reporting the same usage at multiple levels.
 Stop with `kill "$server_pid"`. The database persists across restarts.
 Use `--db /private/path/traces.sqlite` to override the default OS data
-directory. Metadata persists without expiration. TraceLocal does not encrypt SQLite.
+directory. Use a private directory with restricted filesystem permissions.
 
 ## Historical analytics
 
@@ -121,7 +165,7 @@ tap a bar to inspect that interval.
 With the app stopped, run `./TraceLocal.command --gateway`. The plain
 launcher leaves the proxy off. Open **Gateway** for the base URLs, local
 key and per-model measurements. Configure an OpenAI-compatible client with
-one of these URLs and use the **TraceLocal key** as the client's API key:
+one of these URLs and use the **gateway key** as the client's API key:
 
 | Provider | Client base URL | Local upstream |
 | --- | --- | --- |
@@ -130,9 +174,9 @@ one of these URLs and use the **TraceLocal key** as the client's API key:
 
 The gateway supports `GET /models` and `POST /chat/completions`,
 `/completions` and `/embeddings` relative to those URLs. No TraceLocal SDK
-is needed. The local key is accepted as `Authorization: Bearer ...` or
-`x-tracelocal-key`. Both grant access to TraceLocal, so use only trusted
-clients. Client credentials and other custom headers are not forwarded.
+is needed. The gateway key is accepted as `Authorization: Bearer ...` or
+`x-tracelocal-key`. It does not grant trace access. Client credentials
+and other custom headers are not forwarded.
 The upstream must accept unauthenticated local requests. The proxy uses
 fixed loopback destinations, ignores system proxies and does not follow redirects.
 
@@ -143,7 +187,7 @@ python3 examples/gateway.py
 python3 examples/gateway.py --provider lmstudio
 ```
 
-The examples prompt for the key if `TRACELOCAL_KEY` is unset. Alternatively
+The examples prompt for the key if `TRACELOCAL_GATEWAY_KEY` is unset. Alternatively
 `./TraceLocal.command --gateway-demo` starts TraceLocal and calls both
 already-running providers with synthetic inputs. For custom ports use
 `--gateway-port 4320 --ollama-port 11434 --lmstudio-port 1234` on the
@@ -183,17 +227,18 @@ ollama serve  # if needed, in a separate terminal
 ollama pull qwen2.5:0.5b
 ```
 
-With TraceLocal running, copy **Integrations → Copy local key**, then run:
+With `--allow-redacted` enabled, choose redacted mode and copy
+**Integrations → Copy capture key**, then run:
 
 ```sh
 .venv/bin/python examples/booking.py --redacted
 .venv/bin/python examples/booking.py --interactive --redacted
 ```
 
-Paste the key at the hidden prompt if `TRACELOCAL_KEY` isn't exported.
-Alternatively, with TraceLocal stopped, `./TraceLocal.command --booking-demo`
+Paste the key at the hidden prompt if `TRACELOCAL_CAPTURE_KEY` isn't exported.
+Alternatively, with TraceLocal stopped, `./TraceLocal.command --booking-demo --allow-redacted`
 launches both the dashboard and the scripted example with redacted capture.
-Omit `--redacted` from the Python command for metadata only.
+Omit `--redacted` and use the ingestion key for metadata only.
 
 Try “Is a table for 2 available at 19:00 tonight?” then “Confirm”. The
 available times are 18:00 (4 seats), 19:00 (2 seats) and 20:30 (6 seats).
@@ -262,8 +307,8 @@ not TraceLocal; its state disappears when the Python process exits.
 ## Graph and sessions
 
 Open **Sessions → Create demo session** for an offline two-turn calculator
-example. This writes two synthetic traces to the local database, including
-fixed example messages subject to the same 24-hour expiry. It needs no
+example. This writes two synthetic traces to the local database. Fixed
+messages are included only with `--allow-redacted`, for 24 hours. It needs no
 provider credentials or external requests.
 
 The left panel selects a trace. The center panel shows the recorded span
@@ -305,7 +350,8 @@ reads use `/api/v1/sessions`, `/api/v1/sessions/{id}` and
 ## Inspecting conversations
 
 Metadata-only is the default. To try the inspector offline, run
-`.venv/bin/python examples/conversation.py` with the server key exported.
+`.venv/bin/python examples/conversation.py` with `TRACELOCAL_CAPTURE_KEY`
+exported and `--allow-redacted` enabled on the server.
 Open **research → Conversation**. Expand tool arguments and results, or
 click a span link to inspect timing. **Execution** hides routine internal
 spans unless expanded; **JSON** shows retained data, never the raw OTLP request.
@@ -322,9 +368,10 @@ The LangChain/LangGraph callback automatically takes the latest human input
 when it ends a chat input batch, assistant text and tool inputs/outputs.
 It does not collect graph state or system messages as separate fields.
 
-**Privacy boundary:** Anyone with the local key can opt in per export using
-`x-tracelocal-capture: redacted` and can read retained content. Raw fields
-travel to the local decoder, including any extra context sent by a CLI.
+**Privacy boundary:** The Python SDK applies best-effort filtering before
+queuing redacted exports. Third-party CLI exporters may send raw fields to
+the local decoder. The header `x-tracelocal-capture: redacted` requires
+both the capture key and server opt-in. Exporters cannot read history.
 Before the server write queue, supported fields are filtered for common
 credential patterns, sensitive JSON keys, email addresses and phone-like
 numbers. This is best effort, not anonymization: code, names, free text and
@@ -341,7 +388,7 @@ may retain older pages; this is not guaranteed physical erasure.
 Open **Integrations** and select the CLI. **Test local collector** submits
 an empty protobuf request to verify the key and endpoint without creating
 a trace. Copy the launch command into a Bash or Zsh terminal in your project.
-If `TRACELOCAL_KEY` is not exported, paste the local key at the hidden prompt.
+If the matching ingestion or capture key is not exported, paste it at the hidden prompt.
 Run a task in the new session. Existing sessions are not changed.
 
 The collector accepts traces, not OTLP metrics or logs. Copilot CLI can
@@ -398,8 +445,7 @@ other tracing integrations. Disable any cloud tracing separately.
 - OTLP/HTTP: `POST http://127.0.0.1:4318/v1/traces` (binary protobuf).
 - OTLP/gRPC: `127.0.0.1:4317` (plaintext). Ports can be changed with
   `--http-port` and `--grpc-port`. Both transports and the read APIs require
-  `x-tracelocal-key` with the value of `TRACELOCAL_KEY` or the temporary
-  credential from the signed-in launcher tab.
+  `x-tracelocal-key` with the matching credential from the access table.
 - `GET /api/v1/traces` and `GET /api/v1/traces/{trace_id}` return JSON;
   timestamps are Unix microseconds. Summaries count any failed span as failure.
 - By default only IDs, source, approved labels, normalized kinds, timing,

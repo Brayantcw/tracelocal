@@ -14,40 +14,38 @@ static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
 ).unwrap()
 });
 
-fn redact(text: &str, key: &str) -> String {
+fn redact(text: &str) -> String {
     if text.contains("PRIVATE KEY-----") {
         return "[redacted]".into();
     }
-    SECRET
-        .replace_all(&text.replace(key, "[redacted]"), "[redacted]")
-        .into_owned()
+    SECRET.replace_all(text, "[redacted]").into_owned()
 }
 
-fn clean(value: &Json, key: &str, depth: usize) -> Json {
+fn clean(value: &Json, depth: usize) -> Json {
     if depth > 8 {
         return json!("[omitted]");
     }
     match value {
-        Json::String(v) => json!(redact(v, key)),
+        Json::String(v) => json!(redact(v)),
         Json::Object(map) => Json::Object(
             map.iter()
                 .map(|(k, v)| {
                     let safe = if PRIVATE.is_match(k) {
                         json!("[redacted]")
                     } else {
-                        clean(v, key, depth + 1)
+                        clean(v, depth + 1)
                     };
-                    (redact(k, key), safe)
+                    (redact(k), safe)
                 })
                 .collect(),
         ),
-        Json::Array(items) => Json::Array(items.iter().map(|v| clean(v, key, depth + 1)).collect()),
+        Json::Array(items) => Json::Array(items.iter().map(|v| clean(v, depth + 1)).collect()),
         Json::Number(n) if n.to_string().len() >= 10 => json!("[redacted]"),
         _ => value.clone(),
     }
 }
 
-pub fn extract(span: &Span, source: &str, key: &str) -> Option<String> {
+pub fn extract(span: &Span, source: &str) -> Option<String> {
     let mut entries = Vec::new();
     let mut budget = 16384;
     let mut push = |role: &str, raw: &str| {
@@ -55,8 +53,8 @@ pub fn extract(span: &Span, source: &str, key: &str) -> Option<String> {
             return;
         }
         let body = match serde_json::from_str::<Json>(raw) {
-            Ok(v) if v.is_object() || v.is_array() => clean(&v, key, 0),
-            _ => json!(redact(raw, key)),
+            Ok(v) if v.is_object() || v.is_array() => clean(&v, 0),
+            _ => json!(redact(raw)),
         };
         let item = json!({"role":role,"body":body});
         let size = item.to_string().len();

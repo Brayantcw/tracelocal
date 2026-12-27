@@ -48,6 +48,6 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=4320)
     parser.add_argument("--provider", choices=["ollama", "lmstudio", "both"], default="ollama")
     args = parser.parse_args()
-    key = os.environ.get("TRACELOCAL_KEY") or getpass.getpass("TraceLocal key: ")
+    key = os.environ.get("TRACELOCAL_GATEWAY_KEY") or getpass.getpass("TraceLocal gateway key: ")
     for provider in ("ollama", "lmstudio") if args.provider == "both" else (args.provider,):
         run(args.port, key, provider)

@@ -36,17 +36,24 @@ class Integration(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.directory = Path(tmp.name)
         self.key = secrets.token_hex(24)
+        self.read_key = secrets.token_hex(24)
+        self.admin = secrets.token_hex(24)
+        self.capture_key = secrets.token_hex(24)
         with socket.socket() as a, socket.socket() as b:
             a.bind(("127.0.0.1", 0))
             b.bind(("127.0.0.1", 0))
             self.http = a.getsockname()[1]
             self.grpc = b.getsockname()[1]
         os.environ["TRACELOCAL_KEY"] = self.key
+        os.environ["TRACELOCAL_CAPTURE_KEY"] = self.capture_key
+        options = [] if self._testMethodName == "test_locked_server" else ["--allow-redacted"]
         server = subprocess.Popen([
             "target/debug/tracelocal", "--db", str(self.directory / "db"),
             "--http-port", str(self.http), "--grpc-port", str(self.grpc),
             "--allow-names", "agent,lookup", "--allow-fields", "pending,reply", "--allow-models", "demo-model",
-        ], stdout=subprocess.DEVNULL)
+            *options,
+        ], stdout=subprocess.DEVNULL, env={**os.environ, "TRACELOCAL_READ_KEY":self.read_key,
+                                          "TRACELOCAL_ADMIN_KEY":self.admin})
         self.addCleanup(server.wait, 5)
         self.addCleanup(server.terminate)
         for _ in range(100):
@@ -57,11 +64,13 @@ class Integration(unittest.TestCase):
                 time.sleep(.03)
         self.fail("server did not start")
 
-    def request(self, path, body=None, key=None, capture="metadata"):
+    def request(self, path, body=None, key=None, capture="metadata", method=None):
+        if key is None:
+            key = (self.capture_key if capture == "redacted" else self.key) if path == "/v1/traces" else self.read_key
         conn = http.client.HTTPConnection("127.0.0.1", self.http, timeout=3)
         try:
-            conn.request("GET" if body is None else "POST", path, body,
-                         {"x-tracelocal-key": self.key if key is None else key,
+            conn.request(method or ("GET" if body is None else "POST"), path, body,
+                         {"x-tracelocal-key": key,
                           "x-tracelocal-capture": capture})
             r = conn.getresponse()
             return r.status, r.read()
@@ -73,6 +82,46 @@ class Integration(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertNotIn(MARKER.encode(), data)
         return json.loads(data)
+
+    def test_locked_server(self):
+        self.assertFalse(json.loads(self.request("/api/v1/access")[1])["capture"])
+        self.assertEqual(self.request("/v1/traces", b"", capture="redacted")[0], 401)
+        with grpc.insecure_channel(f"127.0.0.1:{self.grpc}") as channel:
+            with self.assertRaises(grpc.RpcError) as error:
+                TraceServiceStub(channel).Export(ExportTraceServiceRequest(),
+                    metadata=(("x-tracelocal-key",self.capture_key),("x-tracelocal-capture","redacted")),timeout=3)
+            self.assertEqual(error.exception.code(), grpc.StatusCode.UNAUTHENTICATED)
+        token = self.request("/api/v1/login", b"", self.admin)[1].decode()
+        self.assertEqual(self.request("/api/v1/access/capture",b"",token)[0],403)
+        self.assertEqual(self.request("/api/v1/demo",b"",token)[0],200)
+        for trace in self.read():
+            self.assertTrue(all("content" not in s for s in self.read("/"+trace["trace_id"])))
+
+    def test_scopes_and_rotation(self):
+        for key in (self.key,self.capture_key):
+            self.assertEqual(self.request("/api/v1/traces",key=key)[0],401)
+            self.assertEqual(self.request("/api/v1/login",b"",key)[0],401)
+        self.assertEqual(self.request("/v1/traces",b"",self.read_key)[0],401)
+        self.assertEqual(self.request("/v1/traces",b"",self.key,"redacted")[0],401)
+        self.assertEqual(self.request("/api/v1/access/ingest",b"",self.read_key)[0],401)
+        token = self.request("/api/v1/login", b"", self.admin)[1].decode()
+        self.assertEqual(self.request("/api/v1/access/ingest",b"",token,method="DELETE")[0],204)
+        self.assertEqual(self.request("/v1/traces",b"",self.key)[0],401)
+        new = self.request("/api/v1/access/ingest",b"",token)[1].decode()
+        self.assertEqual(self.request("/v1/traces",b"",new)[0],200)
+        self.assertEqual(self.request("/v1/traces",b"",capture="redacted")[0],200)
+        self.assertEqual(self.request("/api/v1/logout",b"",token)[0],204)
+        self.assertEqual(self.request("/api/v1/traces",key=token)[0],401)
+
+    def test_python_redacts_before_export(self):
+        with Client(port=self.http, capture="redacted") as client:
+            span = client._start("agent", "AGENT", None)
+            client._content(span, "arguments", {"nested": [{"api_key": MARKER}], "email": "demo@example.com"})
+            client._content(span, "result", "Authorization: Bearer " + MARKER)
+            payload = span.SerializeToString()
+            self.assertNotIn(MARKER.encode(), payload)
+            self.assertNotIn(b"demo@example.com", payload)
+            self.assertIn(b"[redacted]", payload)
 
     def test_analytics(self):
         path = "/api/v1/analytics"

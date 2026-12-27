@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { KeyActions } from "./Access";
 
 export const providers = { ollama: "Ollama", lmstudio: "LM Studio" };
 export type Provider = keyof typeof providers;
@@ -31,7 +32,7 @@ export function Gateway({data, localKey, explore}: {
     <article>
       <h2>Connect an OpenAI-compatible client</h2>
       {data.port ? <>
-        <p>Set the base URL and use your local TraceLocal key as the API key. No TraceLocal SDK required.</p>
+        <p>Set the base URL and use the gateway-only key as the API key. No TraceLocal SDK required.</p>
         {Object.entries(providers).map(([id, name]) => {
           const url = `http://127.0.0.1:${data.port}/${id}/v1`;
           return <section className="endpoint" key={id}>
@@ -39,10 +40,8 @@ export function Gateway({data, localKey, explore}: {
             <button onClick={() => copy(url, name + " URL")}>Copy URL</button>
           </section>;
         })}
-        <div className="actions">
-          <button onClick={() => copy(localKey, "Local key")}>Copy local key</button>
-          <small role="status">{message}</small>
-        </div>
+        <KeyActions session={localKey} scope="gateway" />
+        <small role="status">{message}</small>
         <p>Only requests routed through these URLs are measured. The gateway processes content in memory and stores metadata only. Provider logging is separate.</p>
       </> : <p>Start TraceLocal with <code>./TraceLocal.command --gateway</code> or add <code>--gateway-port 4320</code> to the server command.</p>}
     </article>

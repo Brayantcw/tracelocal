@@ -16,10 +16,13 @@ from cli_samples import analytics_samples, samples
 def capture(output, executable, gateway=False):
     output.mkdir(parents=True, exist_ok=True)
     os.environ["TRACELOCAL_KEY"] = secrets.token_hex(24)
+    os.environ["TRACELOCAL_CAPTURE_KEY"] = secrets.token_hex(24)
+    os.environ["TRACELOCAL_GATEWAY_KEY"] = secrets.token_hex(24)
+    os.environ["TRACELOCAL_ADMIN_KEY"] = secrets.token_hex(24)
     os.environ["TRACELOCAL_LAUNCH_CODE"] = secrets.token_hex(32)
     names = ["research", "lookup", "summarize", "review"]
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
-        options = ["--allow-models", "demo-model,qwen2.5:0.5b,text-embedding-nomic-embed-text-v1.5"]
+        options = ["--allow-redacted","--allow-models", "demo-model,qwen2.5:0.5b,text-embedding-nomic-embed-text-v1.5"]
         if gateway:
             options.extend(["--gateway-port", "0"])
         server = subprocess.Popen(
@@ -34,9 +37,11 @@ def capture(output, executable, gateway=False):
             page.set_default_timeout(6000)
             page.goto(url)
             page.screenshot(path=output / "login.png")
-            page.get_by_label("Local key").fill(os.environ["TRACELOCAL_KEY"])
+            page.get_by_label("Local key").fill(os.environ["TRACELOCAL_ADMIN_KEY"])
             page.get_by_text("Connect", exact=True).click()
             page.get_by_text("Waiting for traces").wait_for()
+            page.get_by_text("Sign out", exact=True).click()
+            page.get_by_label("Local key").wait_for()
             link = url + "/#launch=" + os.environ["TRACELOCAL_LAUNCH_CODE"]
             page = browser.new_page(viewport={"width": 1360, "height": 820})
             page.set_default_timeout(6000)
@@ -197,6 +202,21 @@ def capture(output, executable, gateway=False):
                 page.screenshot(path=output / f"{name}.png")
             page.get_by_label("Time range").select_option("1")
             page.locator(".metrics dd").first.get_by_text("24", exact=True).wait_for()
+            server.terminate()
+            server.wait(timeout=5)
+            server.stdout.close()
+            server = subprocess.Popen(
+                [executable, "--db", str(Path(tmp) / "preview.sqlite"), "--http-port", "0", "--grpc-port", "0"],
+                stdout=subprocess.PIPE, text=True,
+            )
+            page.set_viewport_size({"width": 1360, "height": 930})
+            page.goto(server.stdout.readline().split()[1])
+            page.get_by_label("Local key").fill(os.environ["TRACELOCAL_ADMIN_KEY"])
+            page.get_by_text("Connect", exact=True).click()
+            page.get_by_text("Integrations", exact=True).click()
+            page.get_by_text("Metadata only is enforced", exact=False).wait_for()
+            assert page.get_by_label("Include redacted", exact=False).is_disabled()
+            page.screenshot(path=output / "locked.png")
             browser.close()
         finally:
             server.terminate()

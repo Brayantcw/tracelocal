@@ -15,23 +15,25 @@ def run():
     output = Path("target/screenshots/booking")
     output.mkdir(parents=True, exist_ok=True)
     key = secrets.token_hex(24)
-    env = {**os.environ, "TRACELOCAL_KEY": key}
+    env = {**os.environ, "TRACELOCAL_ADMIN_KEY": key, "TRACELOCAL_READ_KEY":secrets.token_hex(24),
+           "TRACELOCAL_CAPTURE_KEY":secrets.token_hex(24)}
     names = Path("TraceLocal.command").read_text().split('--allow-names "')[1].split('"')[0]
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
         server = subprocess.Popen([
             "target/release/tracelocal", "--db", f"{tmp}/demo.sqlite", "--http-port", "0",
             "--grpc-port", "0", "--allow-names", names, "--allow-fields", "message,pending,result,reply",
-            "--allow-models", "qwen2.5:0.5b",
+            "--allow-models", "qwen2.5:0.5b", "--allow-redacted",
         ], env=env, stdout=subprocess.PIPE, text=True)
         try:
             url = server.stdout.readline().split()[1]
             port = url.split(":")[-1]
             subprocess.run([sys.executable, "examples/booking.py", "--port", port, "--redacted"],
-                           env=env, check=True, timeout=120)
+                           env={**os.environ, "TRACELOCAL_CAPTURE_KEY":env["TRACELOCAL_CAPTURE_KEY"]},
+                           check=True, timeout=120)
 
             def read(path):
                 conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=5)
-                conn.request("GET", "/api/v1/" + path, headers={"x-tracelocal-key": key})
+                conn.request("GET", "/api/v1/" + path, headers={"x-tracelocal-key": env["TRACELOCAL_READ_KEY"]})
                 return json.load(conn.getresponse())
 
             session, = read("sessions")

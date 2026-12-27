@@ -48,7 +48,7 @@ pub struct Trace {
     count: i64,
 }
 
-pub async fn open(path: &std::path::Path) -> sqlx::Result<SqlitePool> {
+pub async fn open(path: &std::path::Path, days: u32) -> sqlx::Result<SqlitePool> {
     let options = SqliteConnectOptions::new()
         .filename(path)
         .pragma("secure_delete", "ON")
@@ -56,11 +56,21 @@ pub async fn open(path: &std::path::Path) -> sqlx::Result<SqlitePool> {
         .journal_mode(SqliteJournalMode::Wal);
     let db = SqlitePool::connect_with(options).await?;
     let mut tx = db.begin().await?;
-    sqlx::raw_sql(include_str!("schema.sql"))
-        .execute(&mut *tx)
-        .await?;
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&mut *tx)
+        .await?;
+    if version > 7 {
+        return Err(sqlx::Error::Protocol(
+            "Database requires a newer TraceLocal release".into(),
+        ));
+    }
+    if version < 7 {
+        sqlx::query("DROP TRIGGER IF EXISTS summarize")
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::raw_sql(include_str!("schema.sql"))
+        .execute(&mut *tx)
         .await?;
     if version == 0 {
         sqlx::raw_sql(include_str!("sources.sql"))
@@ -106,20 +116,146 @@ pub async fn open(path: &std::path::Path) -> sqlx::Result<SqlitePool> {
         .execute(&mut *tx)
         .await?;
     }
-    sqlx::query(PURGE).execute(&mut *tx).await?;
+    if version < 7 {
+        sqlx::raw_sql(
+            "ALTER TABLE traces ADD COLUMN received_at INTEGER;
+            UPDATE traces SET received_at=min(unixepoch(),end/1000000);
+            CREATE INDEX trace_expiry ON traces(received_at);
+            CREATE TRIGGER trace_receipt AFTER INSERT ON traces BEGIN
+              UPDATE traces SET received_at=unixepoch() WHERE trace_id=NEW.trace_id;
+            END;
+            PRAGMA user_version=7;",
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    purge(&mut tx, days).await?;
     tx.commit().await?;
     Ok(db)
 }
 
-const PURGE: &str = "UPDATE spans SET content=NULL, expires=NULL WHERE expires<=unixepoch()";
+async fn purge(tx: &mut sqlx::SqliteConnection, days: u32) -> sqlx::Result<()> {
+    sqlx::query("UPDATE spans SET content=NULL, expires=NULL WHERE expires<=unixepoch()")
+        .execute(&mut *tx)
+        .await?;
+    let cutoff: i64 = sqlx::query_scalar("SELECT unixepoch()-?*86400")
+        .bind(days)
+        .fetch_one(&mut *tx)
+        .await?;
+    for table in ["spans", "trace_sources", "session_traces"] {
+        sqlx::query(&format!("DELETE FROM {table} WHERE trace_id IN (SELECT trace_id FROM traces WHERE received_at<=?)"))
+            .bind(cutoff).execute(&mut *tx).await?;
+    }
+    if sqlx::query("DELETE FROM traces WHERE received_at<=?")
+        .bind(cutoff)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+        > 0
+    {
+        sqlx::query("DELETE FROM integration_stats")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO integration_stats SELECT source,count(*),max(received) FROM trace_sources GROUP BY source")
+            .execute(&mut *tx).await?;
+    }
+    Ok(())
+}
 
-pub async fn expire(db: SqlitePool) {
+async fn cleanup(db: &SqlitePool, days: u32) -> sqlx::Result<()> {
+    let mut tx = db.begin().await?;
+    purge(&mut tx, days).await?;
+    tx.commit().await
+}
+
+pub async fn expire(db: SqlitePool, days: u32) {
+    scheduled_cleanup(db, days, std::time::Duration::from_secs(60)).await;
+}
+
+async fn scheduled_cleanup(db: SqlitePool, days: u32, interval: std::time::Duration) {
     loop {
-        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-        if sqlx::query(PURGE).execute(&db).await.is_err() {
-            eprintln!("Content cleanup failed; retrying in one minute");
+        tokio::time::sleep(interval).await;
+        if cleanup(&db, days).await.is_err() {
+            eprintln!("Retention cleanup failed; retrying in one minute");
         }
     }
+}
+
+#[tokio::test]
+async fn scheduled_retention_keeps_recent_metadata_and_updates_counts() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = open(&directory.path().join("traces.sqlite"), 30)
+        .await
+        .unwrap();
+    sqlx::raw_sql("INSERT INTO spans(trace_id,id,parent,name,kind,start,end,failed,input,output,source,session_id,content,expires)
+                VALUES ('old','one','','a','llm',1,2,0,1,1,'claude','test','[]',0),
+                       ('new','two','','a','llm',3,4,0,1,1,'claude','test','[]',0);
+                UPDATE traces SET received_at=unixepoch()-31*86400 WHERE trace_id='old';")
+                .execute(&db).await.unwrap();
+    let worker = tokio::spawn(scheduled_cleanup(
+        db.clone(),
+        30,
+        std::time::Duration::from_millis(10),
+    ));
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while sqlx::query_scalar::<_, i64>("SELECT count(*) FROM traces")
+            .fetch_one(&db)
+            .await
+            .unwrap()
+            != 1
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    worker.abort();
+    let remaining: (String, Option<String>) = sqlx::query_as("SELECT trace_id,content FROM spans")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(remaining, ("new".into(), None));
+    for table in ["session_traces", "trace_sources", "spans"] {
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(&format!("SELECT count(*) FROM {table}"))
+                .fetch_one(&db)
+                .await
+                .unwrap(),
+            1
+        );
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count FROM integration_stats")
+            .fetch_one(&db)
+            .await
+            .unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn startup_removes_old_traces_and_rejects_future_schemas() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("traces.sqlite");
+    let db = open(&path, 30).await.unwrap();
+    sqlx::raw_sql("INSERT INTO spans(trace_id,id,parent,name,kind,start,end,failed,input,output,source,content,expires)
+        VALUES ('old','one','','a','llm',1,2,0,1,1,'other','[]',0),
+               ('recent','two','','a','llm',3,4,0,1,1,'other','[]',0);
+        UPDATE traces SET received_at=unixepoch()-31*86400 WHERE trace_id='old';")
+        .execute(&db).await.unwrap();
+    db.close().await;
+    let db = open(&path, 30).await.unwrap();
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as("SELECT trace_id, content FROM spans")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    assert_eq!(rows, vec![("recent".into(), None)]);
+    sqlx::query("PRAGMA user_version=100")
+        .execute(&db)
+        .await
+        .unwrap();
+    db.close().await;
+    assert!(open(&path, 30).await.is_err());
 }
 
 pub struct Write {
@@ -241,7 +377,7 @@ pub async fn gateway(
         avg(json_extract(gateway,'$.first_ms')) AS first_ms,
         avg(CASE WHEN output>0 AND end>start AND failed=0 THEN output*1000000.0/(end-start) END) AS tokens_per_second
         FROM (SELECT * FROM spans WHERE gateway IS NOT NULL ORDER BY start DESC LIMIT 1000)
-        GROUP BY source, model ORDER BY requests DESC, source, model")
+        GROUP BY source, json_extract(gateway,'$.model') ORDER BY requests DESC, source, model")
         .fetch_all(&db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(serde_json::json!({"port":port,"models":models})))
 }

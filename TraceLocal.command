@@ -14,19 +14,36 @@ if [[ -S "$socket" ]] && code=$(curl --noproxy '*' --unix-socket "$socket" --max
     open "$url/#launch=$code"
     exit 0
 fi
-export TRACELOCAL_KEY="${TRACELOCAL_KEY:-$(openssl rand -hex 24)}"
 export TRACELOCAL_LAUNCH_CODE="$(openssl rand -hex 32)"
 options=(--allow-names "research,lookup,summarize,Booking agent,Find table,Confirm table,Read request,Check availability,Reserve table,Write reply,Local Qwen,Await confirmation"
          --allow-fields "message,pending,result,reply"
          --allow-models "qwen2.5:0.5b,text-embedding-nomic-embed-text-v1.5")
-if [[ "${1:-}" == "--gateway" || "${1:-}" == "--gateway-demo" ]]; then
-    options+=(--gateway-port 4320)
+demo=""
+for arg in "$@"; do
+    case "$arg" in
+        --gateway|--gateway-demo)
+            options+=(--gateway-port 4320)
+            if [[ "$arg" == --gateway-demo ]]; then
+                demo=gateway
+                export TRACELOCAL_GATEWAY_KEY="${TRACELOCAL_GATEWAY_KEY:-$(openssl rand -hex 24)}"
+            fi ;;
+        --booking-demo) demo=booking ;;
+        --allow-redacted) options+=(--allow-redacted) ;;
+        --keychain) options+=(--keychain) ;;
+        *) echo "Unknown option: $arg" >&2; exit 1 ;;
+    esac
+done
+if [[ "$demo" == booking ]]; then
+    export TRACELOCAL_KEY="${TRACELOCAL_KEY:-$(openssl rand -hex 24)}"
+    export TRACELOCAL_CAPTURE_KEY="${TRACELOCAL_CAPTURE_KEY:-$(openssl rand -hex 24)}"
 fi
 "$binary" "${options[@]}" &
 server=$!
 launch_code=$TRACELOCAL_LAUNCH_CODE
-demo_key=$TRACELOCAL_KEY
-unset TRACELOCAL_LAUNCH_CODE TRACELOCAL_KEY
+demo_key=${TRACELOCAL_KEY:-}
+capture_key=${TRACELOCAL_CAPTURE_KEY:-}
+gateway_key=${TRACELOCAL_GATEWAY_KEY:-}
+unset TRACELOCAL_LAUNCH_CODE TRACELOCAL_KEY TRACELOCAL_CAPTURE_KEY TRACELOCAL_GATEWAY_KEY TRACELOCAL_ADMIN_KEY TRACELOCAL_READ_KEY
 trap 'kill "$server" 2>/dev/null || true' EXIT
 trap 'exit 0' INT TERM HUP
 for attempt in {1..100}; do
@@ -39,12 +56,16 @@ for attempt in {1..100}; do
         echo "Opening TraceLocal. Press Ctrl+C here to stop."
         open "$url/#launch=$launch_code"
         unset launch_code
-        if [[ "${1:-}" == "--booking-demo" ]]; then
-            TRACELOCAL_KEY="$demo_key" .venv/bin/python examples/booking.py --redacted || echo "Demo failed; check the booking prerequisites in README.md." >&2
-        elif [[ "${1:-}" == "--gateway-demo" ]]; then
-            TRACELOCAL_KEY="$demo_key" python3 examples/gateway.py --provider both || echo "Check your local provider servers and models." >&2
+        if [[ "$demo" == booking ]]; then
+            if [[ " ${options[*]} " == *" --allow-redacted "* ]]; then
+                TRACELOCAL_CAPTURE_KEY="$capture_key" .venv/bin/python examples/booking.py --redacted
+            else
+                TRACELOCAL_KEY="$demo_key" .venv/bin/python examples/booking.py
+            fi
+        elif [[ "$demo" == gateway ]]; then
+            TRACELOCAL_GATEWAY_KEY="$gateway_key" python3 examples/gateway.py --provider both || echo "Check your local provider servers and models." >&2
         fi
-        unset demo_key
+        unset demo_key capture_key gateway_key
         wait "$server"
         exit 0
     fi

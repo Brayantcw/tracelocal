@@ -1,3 +1,4 @@
+mod access;
 mod analytics;
 mod content;
 mod gateway;
@@ -25,6 +26,28 @@ use std::{
 use tokio::{net::TcpListener, sync::mpsc};
 
 type LaunchCodes = Arc<Mutex<Vec<(String, Instant)>>>;
+
+fn consume_code(codes: &LaunchCodes, supplied: &axum::http::HeaderValue) -> Result<(), StatusCode> {
+    let mut pending = codes.lock().unwrap();
+    let position = pending
+        .iter()
+        .position(|(expected, expires)| Instant::now() < *expires && supplied == expected.as_str())
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    pending.swap_remove(position);
+    Ok(())
+}
+
+#[test]
+fn launch_codes_expire_and_are_single_use() {
+    let now = Instant::now();
+    let codes = Arc::new(Mutex::new(vec![
+        ("old".into(), now),
+        ("fresh".into(), now + Duration::from_secs(60)),
+    ]));
+    assert!(consume_code(&codes, &"old".parse().unwrap()).is_err());
+    assert!(consume_code(&codes, &"fresh".parse().unwrap()).is_ok());
+    assert!(consume_code(&codes, &"fresh".parse().unwrap()).is_err());
+}
 
 #[cfg(unix)]
 fn listen_for_reopen(directory: &std::path::Path, codes: LaunchCodes) -> std::io::Result<()> {
@@ -61,6 +84,14 @@ fn listen_for_reopen(directory: &std::path::Path, codes: LaunchCodes) -> std::io
 
 #[derive(Parser)]
 struct Options {
+    #[arg(long)]
+    allow_redacted: bool,
+    #[arg(long)]
+    keychain: bool,
+    #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..=3650))]
+    retention_days: u32,
+    #[arg(long, default_value_t = 480, value_parser = clap::value_parser!(u32).range(1..=1440))]
+    session_minutes: u32,
     #[arg(long)]
     db: Option<PathBuf>,
     #[arg(long, value_delimiter = ',')]
@@ -106,9 +137,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let opts = Options::parse();
     #[cfg(unix)]
     let desktop = opts.db.is_none() && opts.http_port == 4318;
-    let key = std::env::var("TRACELOCAL_KEY").unwrap_or_default();
-    if key.len() < 16 || !key.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return Err("Set TRACELOCAL_KEY to at least 16 random alphanumeric characters".into());
+    let access = Arc::new(Mutex::new(access::Access::load(
+        opts.allow_redacted,
+        opts.retention_days,
+        opts.session_minutes,
+        opts.keychain,
+    )?));
+    if std::env::var_os("TRACELOCAL_ADMIN_KEY").is_none()
+        && std::env::var_os("TRACELOCAL_LAUNCH_CODE").is_none()
+        && std::env::var_os("TRACELOCAL_KEY").is_none()
+        && !opts.keychain
+    {
+        return Err(
+            "Set TRACELOCAL_ADMIN_KEY for dashboard sign-in or TRACELOCAL_KEY for ingestion".into(),
+        );
     }
     let path = match opts.db {
         Some(p) => p,
@@ -125,13 +167,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             dir.join("traces.sqlite")
         }
     };
-    let db = storage::open(&path).await?;
-    tokio::spawn(storage::expire(db.clone()));
+    let http = TcpListener::bind(("127.0.0.1", opts.http_port)).await?;
+    let db = storage::open(&path, opts.retention_days).await?;
+    tokio::spawn(storage::expire(db.clone(), opts.retention_days));
     let (sender, receiver) = mpsc::channel(32);
     tokio::spawn(storage::writer(db.clone(), receiver));
     let collector = ingest::Collector {
         models: Arc::new(opts.allow_models.iter().cloned().collect()),
-        key: Arc::from(key.as_str()),
+        capture_enabled: opts.allow_redacted,
         names: Arc::new(opts.allow_names.into_iter().collect()),
         fields: Arc::new(opts.allow_fields.into_iter().collect()),
         sender,
@@ -145,14 +188,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(|code| (code, Instant::now() + Duration::from_secs(60)))
             .collect(),
     ));
-    let http = TcpListener::bind(("127.0.0.1", opts.http_port)).await?;
     #[cfg(unix)]
     if desktop && !codes.lock().unwrap().is_empty() {
         listen_for_reopen(path.parent().unwrap(), codes.clone())?;
     }
-    let session = hex::encode(rand::random::<[u8; 32]>());
-    let http_session = session.clone();
-    let http_key = key.clone();
+    let http_access = access.clone();
     let gateway = if let Some(port) = opts.gateway_port {
         let listener = TcpListener::bind(("127.0.0.1", port)).await?;
         let router = gateway::router(
@@ -160,8 +200,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             opts.ollama_port,
             opts.lmstudio_port,
             collector.sender.clone(),
-            key.clone(),
-            session.clone(),
+            access.clone(),
         )?;
         Some((listener, router))
     } else {
@@ -171,6 +210,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .as_ref()
         .map(|(listener, _)| listener.local_addr().unwrap().port());
     let app = Router::new()
+        .route("/api/v1/access", get(access::policy))
+        .route(
+            "/api/v1/access/{scope}",
+            post(access::credential).delete(access::rotate),
+        )
+        .route("/api/v1/logout", post(access::logout))
+        .with_state(access.clone())
         .route("/v1/traces", post(ingest::http))
         .route("/api/v1/demo", post(ingest::demo))
         .with_state(collector.clone())
@@ -186,10 +232,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_state(db)
         .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
         .route_layer(middleware::from_fn(move |r: Request, next: Next| {
-            let authorized = r
-                .headers()
-                .get("x-tracelocal-key")
-                .is_some_and(|v| v == http_key.as_str() || v == http_session.as_str());
+            let authorized = {
+                let mut auth = http_access.lock().unwrap();
+                let key = access::supplied(r.headers());
+                let path = r.uri().path();
+                if path == "/v1/traces" {
+                    let capture = r
+                        .headers()
+                        .get("x-tracelocal-capture")
+                        .is_some_and(|v| v == "redacted");
+                    auth.allows(if capture { "capture" } else { "ingest" }, key)
+                } else {
+                    auth.dashboard(key)
+                        || (r.method() == axum::http::Method::GET && auth.allows("read", key))
+                }
+            };
             async move {
                 if !authorized {
                     return Err(StatusCode::UNAUTHORIZED);
@@ -203,30 +260,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }))
         .route(
+            "/api/v1/login",
+            post(access::login).with_state(access.clone()),
+        )
+        .route(
             "/api/v1/launch",
             post({
-                let session = session.clone();
+                let access = access.clone();
                 move |headers: HeaderMap| async move {
                     let supplied = headers
                         .get("x-tracelocal-launch")
                         .ok_or(StatusCode::UNAUTHORIZED)?;
-                    let mut pending = codes.lock().unwrap();
-                    let position = pending
-                        .iter()
-                        .position(|(expected, expires)| {
-                            Instant::now() < *expires && supplied == expected.as_str()
-                        })
-                        .ok_or(StatusCode::UNAUTHORIZED)?;
-                    pending.swap_remove(position);
-                    Ok::<_, StatusCode>(([("cache-control", "no-store")], session))
+                    consume_code(&codes, supplied)?;
+                    let token = access.lock().unwrap().issue()?;
+                    Ok::<_, StatusCode>(([("cache-control", "no-store")], token))
                 }
             }),
         )
         .fallback(get(ui));
     let grpc = TraceServiceServer::with_interceptor(collector, move |r: tonic::Request<()>| {
-        if r.metadata()
+        let capture = r
+            .metadata()
+            .get("x-tracelocal-capture")
+            .is_some_and(|v| v == "redacted");
+        let key = r
+            .metadata()
             .get("x-tracelocal-key")
-            .is_some_and(|v| v == key.as_str() || v == session.as_str())
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if access
+            .lock()
+            .unwrap()
+            .allows(if capture { "capture" } else { "ingest" }, key)
         {
             Ok(r)
         } else {

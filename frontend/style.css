@@ -1,4 +1,6 @@
 * { box-sizing: border-box }
+.logout { width: auto; margin: 0; padding: 7px 10px; color: white; background: transparent; border-color: #54718a; font-size: 13px }
+.actions button + button { color: #116c65; background: white }
 .profile, .entry { border-radius: 10px; background: #f3f6fb; padding: 14px 18px; margin: 12px 0 }
 .profile label { padding-top: 0 }
 .profile small:last-child { margin: 0 }

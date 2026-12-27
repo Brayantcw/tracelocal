@@ -21,7 +21,7 @@ struct Gateway {
     client: Client,
     ports: [u16; 2],
     models: Arc<[String]>,
-    keys: Arc<[String; 2]>,
+    access: crate::access::Shared,
     sender: mpsc::Sender<Write>,
 }
 
@@ -30,8 +30,7 @@ pub fn router(
     ollama: u16,
     studio: u16,
     sender: mpsc::Sender<Write>,
-    key: String,
-    session: String,
+    access: crate::access::Shared,
 ) -> reqwest::Result<Router> {
     let gateway = Gateway {
         client: Client::builder()
@@ -42,7 +41,7 @@ pub fn router(
             .build()?,
         ports: [ollama, studio],
         models: Arc::from(models),
-        keys: Arc::new([key, session]),
+        access,
         sender,
     };
     Ok(Router::new()
@@ -185,7 +184,12 @@ async fn forward(
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
         .or_else(|| headers.get("x-tracelocal-key")?.to_str().ok());
-    if !g.keys.iter().any(|key| Some(key.as_str()) == bearer) {
+    if !g
+        .access
+        .lock()
+        .unwrap()
+        .allows("gateway", bearer.unwrap_or(""))
+    {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let port = match provider.as_str() {

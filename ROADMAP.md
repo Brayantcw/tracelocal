@@ -39,12 +39,12 @@ API server.
 - Bind to loopback and authenticate both ingestion and reads. Metadata only
   by default. Keep approved labels, opaque IDs, source, type, timing, status
   and token counts; do not retain arbitrary attributes or raw payloads.
-- Redacted content is opt-in per CLI launch or Python client. A caller with
-  the local key can enable it. Selected content reaches the local collector
+- Redacted content requires server opt-in and a scoped capture key per CLI
+  launch or Python client. Selected CLI content reaches the local collector
   before filtering. Redaction is best effort, not a guarantee. System
   prompts, hidden reasoning and raw graph state are not inspector features.
 - Messages and tool payloads expire from reads after 24 hours. Purge runs
-  on startup and every minute while active. Metadata remains. SQLite is
+  on startup and every minute while active. Metadata expires after 30 days by default. SQLite is
   not encrypted by the app; WAL files and backups can retain older pages.
   Old metadata-only traces cannot be converted into conversations.
 - Keep credentials, local databases, real telemetry, generated screenshots
@@ -110,8 +110,8 @@ API server.
   CrewAI, Pydantic AI, AutoGen, Google ADK, OpenInference and selected
   LangSmith ingestion compatibility. Investigate IDE and desktop telemetry
   separately from CLI integrations. Add setup diagnostics and provider tests.
-- **Operations:** Keychain-backed authentication, encrypted storage,
-  per-project policies, retention controls, backup/restore, offline packaging
+- **Operations:** Optional macOS Keychain integration for ingestion and gateway
+  keys is implemented. Remaining ideas: per-project policies, backup/restore, offline packaging
   and Tauri desktop app with menu bar and startup controls. Consider Docker
   for internal deployments only after designing network isolation, persistent
   volumes and team authentication. Keep native execution first.

@@ -5,6 +5,7 @@ import inspect
 import json
 import os
 import queue
+import re
 import secrets
 import threading
 import time
@@ -15,6 +16,28 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTrace
 from opentelemetry.proto.trace.v1.trace_pb2 import Span
 
 KINDS = ("AGENT", "CHAIN", "TOOL", "LLM", "RETRIEVER", "EMBEDDING")
+_PRIVATE = re.compile(r"passw|secret|token|authorization|cookie|credential|api[-_ ]?key|private[-_ ]?key|access[-_ ]?key|system_prompt|reasoning|thinking", re.I)
+_SECRET = re.compile(
+    r"""(?:api[-_ ]?key|access[-_ ]?key|password|passwd|secret|token|authorization|cookie|private[-_ ]?key|x-tracelocal-key)["']?\s*[:=]\s*[^\r\n]+"""
+    r"|bearer\s+\S+|(?:sk-|gh[pousr]_|github_pat_|AKIA)[\w-]+|[\w.+-]{1,128}@[\w.-]{1,255}\.\w+"
+    r"|\+?\d[\d .()-]{8,}\d|[a-z0-9_-]{32,}", re.I)
+
+
+def _scrub(value, depth=0):
+    if depth > 8:
+        return "[omitted]"
+    if isinstance(value, str):
+        if "PRIVATE KEY-----" in value:
+            return "[redacted]"
+        return _SECRET.sub("[redacted]", value)
+    if isinstance(value, dict):
+        return {_scrub(str(k)): "[redacted]" if _PRIVATE.search(str(k)) else _scrub(v, depth + 1)
+                for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_scrub(v, depth + 1) for v in value]
+    if isinstance(value, (float, int)) and len(str(value)) >= 10:
+        return "[redacted]"
+    return value
 
 
 class Client:
@@ -26,9 +49,10 @@ class Client:
         self._names = frozenset(names)
         self._models = frozenset(models)
         self._port = port
-        self._key = os.environ["TRACELOCAL_KEY"]
-        if len(self._key) < 16 or not self._key.isascii() or not self._key.isalnum():
-            raise ValueError("TRACELOCAL_KEY must contain at least 16 ASCII letters or digits")
+        variable = "TRACELOCAL_CAPTURE_KEY" if capture == "redacted" else "TRACELOCAL_KEY"
+        self._key = os.environ.get(variable, "")
+        if len(self._key) < 32 or not self._key.isascii() or not self._key.isalnum():
+            raise ValueError(f"Set {variable} to the scoped key from Integrations")
         self._current = contextvars.ContextVar("tracelocal_span", default=None)
         self._jobs = queue.Queue(maxsize=512 if capture == "redacted" else 4096)
         self._lock = threading.Lock()
@@ -52,11 +76,19 @@ class Client:
     def _content(self, span, role, value):
         if self.capture != "redacted" or value is None:
             return
-        if not isinstance(value, str):
-            try:
+        try:
+            if isinstance(value, str) and value.lstrip().startswith(("{", "[")):
+                if len(value) > 16384:
+                    return
+                try:
+                    value = json.loads(value)
+                except json.JSONDecodeError:
+                    pass
+            value = _scrub(value)
+            if not isinstance(value, str):
                 value = json.dumps(value, ensure_ascii=False, allow_nan=False)
-            except (TypeError, ValueError, RecursionError):
-                return
+        except (TypeError, ValueError, RecursionError):
+            return
         if value and len(value.encode("utf-8", errors="replace")) <= 16384 and span.ByteSize() < 16384:
             span.attributes.add(key="tracelocal." + role).value.string_value = value.encode("utf-8", "replace").decode()
 

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { KeyActions, scopedKey, type Policy } from "./Access";
 
 export const sources = { copilot: "GitHub Copilot CLI", claude: "Claude Code" };
 export type Source = keyof typeof sources;
@@ -19,8 +20,9 @@ export OTEL_LOG_TOOL_CONTENT=${+capture} OTEL_LOG_RAW_API_BODIES=0
 export OTEL_LOG_ASSISTANT_RESPONSES=0`;
   return `bash -c '
 set -eu
-if [[ -z "\${TRACELOCAL_KEY:-}" ]]; then
-  read -rsp "TraceLocal key: " TRACELOCAL_KEY
+key="\${${capture ? "TRACELOCAL_CAPTURE_KEY" : "TRACELOCAL_KEY"}:-}"
+if [[ -z "$key" ]]; then
+  read -rsp "TraceLocal key: " key
   echo
 fi
 unset OTEL_EXPORTER_OTLP_TRACES_HEADERS OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
@@ -31,14 +33,14 @@ export OTEL_RESOURCE_ATTRIBUTES="\${OTEL_RESOURCE_ATTRIBUTES:+$OTEL_RESOURCE_ATT
 export OTEL_EXPORTER_OTLP_ENDPOINT=${endpoint}
 export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 export OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf
-export OTEL_EXPORTER_OTLP_HEADERS="x-tracelocal-key=$TRACELOCAL_KEY${capture ? ",x-tracelocal-capture=redacted" : ""}"
-unset TRACELOCAL_KEY
+export OTEL_EXPORTER_OTLP_HEADERS="x-tracelocal-key=$key${capture ? ",x-tracelocal-capture=redacted" : ""}"
+unset key TRACELOCAL_KEY TRACELOCAL_CAPTURE_KEY TRACELOCAL_ADMIN_KEY TRACELOCAL_GATEWAY_KEY TRACELOCAL_READ_KEY
 ${flags}
 exec ${source}
 '`;
 }
 
-export function Integrations({ activity, localKey }: { activity: Activity[]; localKey: string }) {
+export function Integrations({ activity, localKey, policy }: { activity: Activity[]; localKey: string; policy: Policy }) {
   const [source, choose] = useState<Source>("copilot");
   const [message, setMessage] = useState("");
   const [test, setTest] = useState("");
@@ -48,7 +50,7 @@ export function Integrations({ activity, localKey }: { activity: Activity[]; loc
       await navigator.clipboard.writeText(value);
       setMessage(label + " copied.");
     } catch {
-      setMessage("Clipboard unavailable. Copy the command manually and use your server key.");
+      setMessage("Clipboard unavailable. Copy the command manually.");
     }
   }
   async function probe() {
@@ -56,7 +58,7 @@ export function Integrations({ activity, localKey }: { activity: Activity[]; loc
     try {
       const result = await fetch("/v1/traces", {
         method: "POST", body: new Uint8Array(),
-        headers: { "content-type": "application/x-protobuf", "x-tracelocal-key": localKey }
+        headers: { "content-type": "application/x-protobuf", "x-tracelocal-key": await scopedKey(localKey,"ingest") }
       });
       setTest(result.ok ? "Collector accepted the key" : `Collector returned ${result.status}`);
     } catch {
@@ -77,16 +79,21 @@ export function Integrations({ activity, localKey }: { activity: Activity[]; loc
           {item && <small>Last span · {new Date(item.received * 1000).toLocaleString()}</small>}
         </button>;
       })}
-      <p>All-time counts. Activity updates every 2s when new spans arrive.</p>
+      <p>Retained traces · {policy.days} days. Refreshes every 2s.</p>
+      <p>{policy.keychain ? "Ingestion and gateway keys use macOS Keychain." : "Runtime keys rotate on restart unless configured externally."}</p>
+      <details><summary>Read-only API access</summary>
+        <p>This key can read retained traces and messages. Do not give it to exporters.</p>
+        <KeyActions session={localKey} scope="read" />
+      </details>
     </aside>
     <article>
       <small>OTLP / HTTP · PROTOBUF{source === "claude" && " · BETA TRACING"}</small>
       <h2>{sources[source]}</h2>
       <p>Connect one new terminal session. Your saved settings won’t change.</p>
       <section className="profile">
-        <label><input type="checkbox" checked={capture} onChange={e => {setCapture(e.target.checked); setMessage("");}} />
+        <label><input type="checkbox" disabled={!policy.capture} checked={capture} onChange={e => {setCapture(e.target.checked); setMessage("");}} />
           Include redacted messages and tool calls · 24 hours</label>
-        <small>{capture ? "Raw content reaches the local collector before filtering. Redaction can miss sensitive text. SQLite is not encrypted by TraceLocal." : "Metadata only. Enable before copying the command to inspect future messages."}</small>
+        <small>{!policy.capture ? "Metadata only is enforced. To permit redacted capture, stop the server and relaunch with --allow-redacted." : capture ? "Raw content can reach the local collector before filtering. Redaction can miss sensitive text. SQLite is not encrypted by TraceLocal." : "Metadata only. Enable before copying the command to inspect future messages."}</small>
         <small>Check managed telemetry settings first: they can override capture and destinations. Model requests still go to your configured provider.</small>
       </section>
       <ol>
@@ -97,7 +104,7 @@ export function Integrations({ activity, localKey }: { activity: Activity[]; loc
         </li>
         <li><strong>Authenticate if prompted</strong>
           <p>Paste the key at the hidden “TraceLocal key” prompt, then press Enter.</p>
-          <div className="actions"><button onClick={() => copy(localKey, "Key")}>Copy local key</button></div>
+          <KeyActions key={String(capture)} session={localKey} scope={capture ? "capture" : "ingest"} />
         </li>
         <li><strong>Run a task</strong>
           <p>Check the last span time here, then filter Explorer by {sources[source]}.</p>
