@@ -1,6 +1,6 @@
 # TraceLocal: project status and roadmap
 
-Snapshot: 2026-12-27. Phase 4 local model gateway is implemented.
+Snapshot: 2026-12-27. Phase 5 historical analytics is implemented.
 See [README.md](README.md) for build, launch, instrumentation and test commands.
 
 ## Purpose
@@ -26,6 +26,7 @@ inference local or disable a provider's own telemetry.
 | Debugger phase 2 | React Flow graph, collapsible branches, linked inspector, grouped sessions, multi-turn history and offline demo | Follow a conversation across traces, then drill into a specific operation |
 | Debugger phase 3 | Native sync/async LangGraph v2 adapter, task and checkpoint timeline, state schema comparison, nested scopes, message chunk counts and interrupt/resume markers | Inspect graph execution without persisting checkpoint values or replaying tools |
 | Gateway phase 4 | Optional OpenAI-compatible loopback gateway, SSE forwarding, model metrics and Explorer links | Observe Ollama and LM Studio requests without a tracing SDK or stored bodies |
+| Analytics phase 5 | Rolling 1h/24h/7d/30d reports, source filters, interactive trends, latency percentiles, model and tool comparisons, browser-local rates | Analyze history beyond the latest 100 traces without duplicating parent token totals |
 
 The Explorer shows the latest 100 traces and up to 2,000 spans per trace.
 Summary metrics use that recent window, not all-time traffic. Provider
@@ -94,14 +95,14 @@ API server.
    Nomic embeddings, plus isolated streaming and error tests. Consider
    provider health checks, optional upstream authentication and support
    for additional endpoint formats. Only explicitly routed calls are visible.
-5. **Phase 5: analytics.** Extend gateway averages and Explorer summaries
-   with historical time ranges, latency percentiles, token breakdowns,
-   reliability trends and locally maintained price estimates.
+5. **Phase 5 follow-ups.** Benchmark large historical reports, compare
+   periods and versions, and account for cache pricing and missing usage.
+6. **Phase 6 candidate: desktop distribution.** Package the local dashboard
+   and Rust service, with menu-bar access and OS-managed credentials.
 
 ## Longer-term ideas, not commitments
 
-- **Analytics:** time ranges, P50/P95/P99, reliability, tool and model
-  breakdowns, cached tokens, local price tables, estimated costs, regression
+- **Analytics:** cached tokens, historical rate changes, regression
   comparisons and live incremental updates instead of polling.
 - **Evaluation:** local feedback scores, experiments, datasets, thresholds
   and reports. Prefer locally computed numerical scores over exporting text.

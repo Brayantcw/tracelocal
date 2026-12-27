@@ -12,7 +12,7 @@ import time
 import unittest
 
 import grpc
-from cli_samples import samples
+from cli_samples import analytics_samples, samples
 from langchain_core.runnables import RunnableLambda
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, LLMResult
@@ -45,7 +45,7 @@ class Integration(unittest.TestCase):
         server = subprocess.Popen([
             "target/debug/tracelocal", "--db", str(self.directory / "db"),
             "--http-port", str(self.http), "--grpc-port", str(self.grpc),
-            "--allow-names", "agent,lookup", "--allow-fields", "pending,reply",
+            "--allow-names", "agent,lookup", "--allow-fields", "pending,reply", "--allow-models", "demo-model",
         ], stdout=subprocess.DEVNULL)
         self.addCleanup(server.wait, 5)
         self.addCleanup(server.terminate)
@@ -73,6 +73,32 @@ class Integration(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertNotIn(MARKER.encode(), data)
         return json.loads(data)
+
+    def test_analytics(self):
+        path = "/api/v1/analytics"
+        self.assertEqual(self.request(path, key="")[0], 401)
+        self.assertEqual(self.request(path + "?hours=0")[0], 400)
+        self.assertEqual(self.request(path + "?source=unknown")[0], 400)
+        self.assertIsNone(json.loads(self.request(path)[1])["summary"])
+        body = analytics_samples()
+        for _ in range(2):
+            self.assertEqual(self.request("/v1/traces", body)[0], 200)
+        report = json.loads(self.request(path + "?source=copilot")[1])
+        total = report["summary"]
+        self.assertEqual((total["traces"], total["failures"]), (120, 10))
+        self.assertEqual((total["p50"], total["p95"], total["p99"]), (60, 114, 119))
+        self.assertEqual((total["input"], total["output"]), (72600, 2400))
+        self.assertEqual(sum(b["traces"] for b in report["series"]), 120)
+        model, = report["operations"]
+        self.assertEqual((model["label"], model["calls"]), ("demo-model", 120))
+        self.assertEqual(json.loads(self.request(path + "?hours=1")[1])["summary"]["traces"], 24)
+        self.assertIsNone(json.loads(self.request(path + "?source=other")[1])["summary"])
+        with Client(port=self.http, models=[MARKER]) as client:
+            with client.span("unknown", "LLM") as usage:
+                usage.update(model=MARKER, input_tokens=17)
+        report = json.loads(self.request(path + "?source=other")[1])
+        self.assertIsNone(report["operations"][0]["label"])
+        self.assertNotIn(MARKER, str(report))
 
     def test_graph_metadata_and_interrupt(self):
         class State(TypedDict, total=False):

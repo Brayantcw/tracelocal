@@ -17,9 +17,10 @@ fi
 export TRACELOCAL_KEY="${TRACELOCAL_KEY:-$(openssl rand -hex 24)}"
 export TRACELOCAL_LAUNCH_CODE="$(openssl rand -hex 32)"
 options=(--allow-names "research,lookup,summarize,Booking agent,Find table,Confirm table,Read request,Check availability,Reserve table,Write reply,Local Qwen,Await confirmation"
-         --allow-fields "message,pending,result,reply")
+         --allow-fields "message,pending,result,reply"
+         --allow-models "qwen2.5:0.5b,text-embedding-nomic-embed-text-v1.5")
 if [[ "${1:-}" == "--gateway" || "${1:-}" == "--gateway-demo" ]]; then
-    options+=(--gateway-port 4320 --allow-models "qwen2.5:0.5b,text-embedding-nomic-embed-text-v1.5")
+    options+=(--gateway-port 4320)
 fi
 "$binary" "${options[@]}" &
 server=$!

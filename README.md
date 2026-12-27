@@ -83,6 +83,39 @@ Stop with `kill "$server_pid"`. The database persists across restarts.
 Use `--db /private/path/traces.sqlite` to override the default OS data
 directory. Metadata persists without expiration. TraceLocal does not encrypt SQLite.
 
+## Historical analytics
+
+Choose **Analytics** to compare the last hour, 24 hours, 7 days or 30 days.
+The authenticated API is `GET /api/v1/analytics?hours=24&source=other`.
+Allowed hour values are `1`, `24`, `168` and `720`; omit `source` for
+all sources, or select `copilot`, `claude`, `ollama`, `lmstudio` or `other`.
+The page refreshes every 30 seconds. Charts use local time; hover, focus or
+tap a bar to inspect that interval.
+
+- The report uses all stored traces starting in the rolling window, not just
+  Explorer's latest 100. The source filter follows Explorer's trace source.
+  On mixed traces, operation rows identify the individual span source.
+  Synthetic demos count too. Any failed span makes its trace a failure.
+- P50, P95 and P99 are nearest-rank percentiles of end-to-end trace duration.
+  Chart intervals are 5 minutes, 1 hour, 6 hours or 1 day respectively.
+  The overall percentiles are computed from traces, not bucket averages.
+- Model totals count reported input and output on `llm` and `embedding`
+  spans only. Explorer sums raw counts including parent agents, so its total
+  can differ. Missing token counts add nothing. Tool rows count tool spans,
+  not necessarily unique logical actions.
+- Only exact model names from `--allow-models` are recorded. Python also
+  requires `Client(models=[...])`; set `usage["model"]` on an LLM span,
+  or use the LangChain callback with a model that reports its name. The
+  collector recognizes `gen_ai.request.model`, `gen_ai.response.model`,
+  `llm.model_name` and `model`. Unidentified historical calls cannot be
+  retroactively priced.
+- Expand **Models → Local pricing** to supply both input and output USD
+  rates per million tokens for each source, operation type and model. Rates
+  persist in this browser's local storage, not on the server. Clear both
+  entries to remove a rate. Estimates apply current rates to past reported
+  usage and exclude unpriced groups. They do not model caching discounts,
+  subscriptions, hardware or electricity costs. They are not invoices.
+
 ## Local AI gateway (optional)
 
 With the app stopped, run `./TraceLocal.command --gateway`. The plain

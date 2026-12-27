@@ -1,3 +1,4 @@
+mod analytics;
 mod content;
 mod gateway;
 mod graph;
@@ -129,6 +130,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (sender, receiver) = mpsc::channel(32);
     tokio::spawn(storage::writer(db.clone(), receiver));
     let collector = ingest::Collector {
+        models: Arc::new(opts.allow_models.iter().cloned().collect()),
         key: Arc::from(key.as_str()),
         names: Arc::new(opts.allow_names.into_iter().collect()),
         fields: Arc::new(opts.allow_fields.into_iter().collect()),
@@ -173,6 +175,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/demo", post(ingest::demo))
         .with_state(collector.clone())
         .route("/api/v1/traces", get(storage::recent))
+        .route("/api/v1/analytics", get(analytics::report))
         .route("/api/v1/sessions", get(storage::sessions))
         .route("/api/v1/sessions/{id}", get(storage::turns))
         .route("/api/v1/sessions/{id}/history", get(storage::history))

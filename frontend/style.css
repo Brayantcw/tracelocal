@@ -87,6 +87,41 @@ code { text-align: right }
 .model dd { font-weight: 600 }
 .demo { background: #116c65; color: white; width: auto; padding: 10px 16px; margin: 0; font-weight: 600; font-size: 14px }
 .demo:disabled { opacity: .6 }
+.analytics { grid-template-columns: repeat(3, minmax(0,1fr)); max-width: 1360px; gap: 16px }
+.analytics select { width: auto; margin: 0 }
+.analytics .heading { gap: 12px }
+.analytics .metrics { margin: 0 }
+.analytics .metrics small { margin-bottom: 0 }
+.analytics .percentiles { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px 32px; padding: 14px 20px; background: #e4edf7; border-radius: 12px; margin-top: 14px }
+.percentiles b { font-size: 16px; margin-left: 6px }
+.analytics h2 { font-size: 18px; margin: 0 0 6px }
+.plot { display: flex; gap: 8px; margin-top: 18px }
+.scale { display: flex; flex-direction: column; justify-content: space-between; font-size: 11px; color: #526980; text-align: right }
+.bars { flex: 1; display: flex; gap: 2px; height: 140px; background: repeating-linear-gradient(#eef3f8 0 1px, transparent 1px 25%); border-bottom: 1px solid #c3d1df }
+.bars button { display: flex; flex-direction: column; justify-content: flex-end; padding: 0; margin: 0; border: 0; border-radius: 3px; background: transparent }
+.bars button[aria-pressed=true] { background: #dfeaf5 }
+.bars span { width: 100%; background: #138879; border-radius: 2px }
+.volume .bars span:first-child { background: #d24656 }
+.tokens .bars span:first-child { background: #8257bf }
+.tokens .bars span:last-child { background: #467ab9 }
+.latency .bars span { background: #496ba5 }
+.axis { display: flex; justify-content: space-between; gap: 6px }
+.axis small { font-size: 11px }
+.trend strong { font-size: 14px }
+.comparison { grid-column: 1 / -1 }
+.comparison .scroll { overflow-x: auto }
+.comparison table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; white-space: nowrap }
+.comparison td, .comparison th { padding: 12px; text-align: right; border-bottom: 1px solid #e6ebef; font-size: 14px }
+.comparison th { color: #526980; background: #f4f7fa }
+.comparison :is(td,th):first-child { text-align: left }
+.comparison details { margin-top: 16px }
+.rates { display: flex; align-items: center; flex-wrap: wrap; gap: 12px }
+.rates strong { margin-right: auto }
+.rates input { width: 110px; padding: 8px }
+@media (max-width: 960px) {
+  .analytics { grid-template-columns: minmax(0,1fr) }
+  .analytics .metrics { grid-template-columns: repeat(2,minmax(0,1fr)) }
+}
 .event-summary, .changes div { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 12px 0; font-size: 14px }
 .event-summary select { width: auto; margin: 0 }
 .event-list { max-height: 54vh; overflow: auto }
@@ -131,6 +166,12 @@ code { text-align: right }
   .session-bar button { margin: 0 }
 }
 @media (max-width: 640px) {
+  .comparison :is(table,tbody,tr) { display: block; white-space: normal }
+  .comparison thead { display: none }
+  .comparison td { display: flex; justify-content: space-between; padding: 8px }
+  .comparison td:first-child { background: #f4f7fa; font-weight: 600 }
+  .comparison td[data-label]::before { content: attr(data-label); color: #526980 }
+  .analytics .rates label { flex-direction: column; align-items: start }
   .gateway .heading { gap: 8px }
   .gateway .endpoint { padding: 10px }
   .endpoint code { order: 3; font-size: 12px }

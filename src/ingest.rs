@@ -18,6 +18,7 @@ use tonic::{Request, Response, Status};
 
 #[derive(Clone)]
 pub struct Collector {
+    pub models: Arc<HashSet<String>>,
     pub fields: Arc<HashSet<String>>,
     pub key: Arc<str>,
     pub names: Arc<HashSet<String>>,
@@ -152,6 +153,17 @@ impl Collector {
                     let claude_model = s.name == "claude_code.llm_request";
                     for attr in s.attributes {
                         match (attr.key.as_str(), attr.value.and_then(|v| v.value)) {
+                            (
+                                "gen_ai.request.model"
+                                | "gen_ai.response.model"
+                                | "llm.model_name"
+                                | "model",
+                                Some(Value::StringValue(model)),
+                            ) if self.models.contains(&model) => {
+                                if row.model.is_none() || attr.key == "gen_ai.response.model" {
+                                    row.model = Some(model);
+                                }
+                            }
                             (key, Some(Value::IntValue(n @ 0..=2_147_483_647))) if claude_model => {
                                 match key {
                                     "input_tokens" => claude_tokens[0] = n,

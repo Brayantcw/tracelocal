@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Graph } from "./Graph";
+import { Analytics, type Report } from "./Analytics";
 import { Gateway, providers, type GatewayData, type RequestMetrics } from "./Gateway";
 import { EventInspector, Timeline, filteredEvents, type EventSpan, type GraphEvent } from "./LangGraph";
 import "./style.css";
@@ -13,7 +14,7 @@ type Run = { trace_id: string; name: string; start: number; end: number; failed:
 type Trace = Run & { count: number; tokens: number; source: Source | "other"; session_id?: string };
 type Session = Pick<Trace, "start" | "end" | "count" | "tokens" | "source"> & {session_id: string; failures: number};
 type Entry = {role: "user" | "assistant" | "arguments" | "result"; body: unknown};
-export type Span = Run & { parent: string; id: string; kind: string; input: number; output: number; content?: Entry[]; expires?: number; graph?: GraphEvent; gateway?: RequestMetrics };
+export type Span = Run & { parent: string; id: string; kind: string; input: number; output: number; content?: Entry[]; expires?: number; graph?: GraphEvent; gateway?: RequestMetrics; model?: string };
 const ms = (r: Run) => `${((r.end - r.start) / 1000).toFixed(2)} ms`;
 
 function tree(spans: Span[]) {
@@ -129,6 +130,7 @@ function Debugger({ trace, spans, initial }: { trace: Trace; spans: Span[]; init
     {tab === "LangGraph" ? event && <EventInspector events={events} selected={event} /> : focus && <aside className="inspector">
       <small>SPAN INSPECTOR</small>
       <strong>{focus.name}</strong>
+      {focus.model && <p>{focus.model}</p>}
       {focus.gateway && <section className="profile">
         <strong>{focus.gateway.model}</strong>
         <p>HTTP {focus.gateway.status} · {focus.gateway.stream ? "Streaming" : "JSON"}</p>
@@ -177,6 +179,9 @@ function App() {
   const group = groups.find(g => g.session_id === session) ?? groups[0];
   const [activity, setActivity] = useState([]);
   const [gateway, setGateway] = useState<GatewayData>();
+  const [report, setReport] = useState<Report>();
+  const [hours, setHours] = useState(24);
+  const [analyticsSource, setAnalyticsSource] = useState("");
   const [source, setSource] = useState("");
   const matches = (t: Trace) => (sessions || ((!failedOnly || t.failed) &&
     (!source || t.source === source) &&
@@ -218,6 +223,7 @@ function App() {
         setTraces([]);
         setActivity([]);
         setGateway(undefined);
+        setReport(undefined);
         throw Error("The local key is invalid or the server restarted. Reopen TraceLocal.command to sign in.");
       }
       if (!response.ok) throw Error("Cannot read traces.");
@@ -225,7 +231,10 @@ function App() {
     }
     async function refresh() {
       try {
-        if (page === "Gateway") {
+        if (page === "Analytics") {
+          const data = await read(`analytics?hours=${hours}&source=${analyticsSource}`);
+          if (!signal.aborted) setReport(data);
+        } else if (page === "Gateway") {
           const data = await read("gateway");
           if (!signal.aborted) setGateway(data);
         } else if (page === "Integrations") {
@@ -249,11 +258,11 @@ function App() {
       } catch (e) {
         if (!signal.aborted) { setSpans([]); setError((e as Error).message); }
       }
-      if (!signal.aborted) timer = window.setTimeout(refresh, 2000);
+      if (!signal.aborted) timer = window.setTimeout(refresh, page === "Analytics" ? 30000 : 2000);
     }
     refresh();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [key, selected, failedOnly, filter, page, source, session, chat]);
+  }, [key, selected, failedOnly, filter, page, source, session, chat, hours, analyticsSource]);
   function openTrace(id: string, span = "") {
     setChat(false);
     setInitial(span);
@@ -276,7 +285,7 @@ function App() {
   return <>
     <header><b>TraceLocal</b>
       {key && <nav>
-        {["Explorer", "Sessions", "Gateway", "Integrations"].map(name =>
+        {["Explorer", "Sessions", "Analytics", "Gateway", "Integrations"].map(name =>
           <button key={name} aria-pressed={page === name} onClick={() => {
             if (page === name) return;
             setPage(name); setTraces([]); setGroups([]); setSpans([]); openTrace("");
@@ -293,7 +302,9 @@ function App() {
       <p>Or enter the local key from Integrations or TRACELOCAL_KEY.</p>
       <input type="password" name="key" aria-label="Local key" required autoComplete="off" />
       <button>Connect</button>
-    </form> : page === "Gateway" ? gateway && <Gateway data={gateway} localKey={key} explore={provider => {
+    </form> : page === "Analytics" ? <Analytics report={report} hours={hours} sources={sources} source={analyticsSource}
+      change={(range, id) => {setReport(undefined); setHours(range); setAnalyticsSource(id);}} />
+    : page === "Gateway" ? gateway && <Gateway data={gateway} localKey={key} explore={provider => {
       setSource(provider); setFailedOnly(false); setFilter(""); setPage("Explorer");
     }} /> : page === "Integrations" ? <Integrations activity={activity} localKey={key} /> : <main className="workspace">
       {sessions ? <section>

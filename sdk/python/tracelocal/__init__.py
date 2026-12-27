@@ -18,12 +18,13 @@ KINDS = ("AGENT", "CHAIN", "TOOL", "LLM", "RETRIEVER", "EMBEDDING")
 
 
 class Client:
-    def __init__(self, *, names=(), port=4318, capture="metadata", session_id=None):
+    def __init__(self, *, names=(), models=(), port=4318, capture="metadata", session_id=None):
         self.session_id = uuid.UUID(str(session_id)).hex if session_id is not None else None
         if capture not in ("metadata", "redacted"):
             raise ValueError("capture must be metadata or redacted")
         self.capture = capture
         self._names = frozenset(names)
+        self._models = frozenset(models)
         self._port = port
         self._key = os.environ["TRACELOCAL_KEY"]
         if len(self._key) < 16 or not self._key.isascii() or not self._key.isalnum():
@@ -62,6 +63,9 @@ class Client:
     def _finish(self, span, failed=False, usage=None):
         span.end_time_unix_nano = max(time.time_ns(), span.start_time_unix_nano)
         span.status.code = 2 if failed else 1
+        model = (usage or {}).get("model")
+        if isinstance(model, str) and model in self._models:
+            span.attributes.add(key="gen_ai.request.model").value.string_value = model
         if self.capture == "redacted":
             for role in ("user", "assistant", "arguments", "result"):
                 self._content(span, role, (usage or {}).get(role))

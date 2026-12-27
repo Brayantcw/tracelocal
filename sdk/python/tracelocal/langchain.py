@@ -65,6 +65,8 @@ class TraceLocalCallback(BaseCallbackHandler):
         for group in response.generations:
             for generation in group:
                 message = getattr(generation, "message", None)
+                metadata = getattr(message, "response_metadata", None) or {}
+                usage["model"] = metadata.get("model_name") or metadata.get("model")
                 if self.client.capture == "redacted" and getattr(message, "type", None) == "ai":
                     usage["assistant"] = _text(message.content)
                 counts = getattr(message, "usage_metadata", None) or {}

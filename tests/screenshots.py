@@ -10,7 +10,7 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 from tracelocal import Client
-from cli_samples import samples
+from cli_samples import analytics_samples, samples
 
 
 def capture(output, executable, gateway=False):
@@ -19,8 +19,9 @@ def capture(output, executable, gateway=False):
     os.environ["TRACELOCAL_LAUNCH_CODE"] = secrets.token_hex(32)
     names = ["research", "lookup", "summarize", "review"]
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
-        options = ["--gateway-port", "0", "--allow-models",
-                   "qwen2.5:0.5b,text-embedding-nomic-embed-text-v1.5"] if gateway else []
+        options = ["--allow-models", "demo-model,qwen2.5:0.5b,text-embedding-nomic-embed-text-v1.5"]
+        if gateway:
+            options.extend(["--gateway-port", "0"])
         server = subprocess.Popen(
             [executable, "--db", str(Path(tmp) / "preview.sqlite"),
              "--http-port", "0", "--grpc-port", "0", "--allow-names", ",".join(names), *options],
@@ -179,6 +180,23 @@ def capture(output, executable, gateway=False):
                 page.screenshot(path=output / "gateway-trace.png")
             else:
                 page.get_by_text("Gateway off", exact=True).wait_for()
+            conn = http.client.HTTPConnection("127.0.0.1", int(url.split(":")[-1]))
+            conn.request("POST", "/v1/traces", analytics_samples(), {"x-tracelocal-key": os.environ["TRACELOCAL_KEY"]})
+            assert conn.getresponse().status == 200
+            conn.close()
+            page.get_by_text("Analytics", exact=True).click()
+            page.get_by_label("Analytics source").select_option("copilot")
+            page.get_by_text("75,000", exact=True).wait_for()
+            page.get_by_text("Local pricing", exact=False).click()
+            page.locator(".rates input").first.fill("1")
+            page.locator(".rates input").last.fill("2")
+            page.locator(".metrics").get_by_text("$0.0774", exact=True).wait_for()
+            for name, width, height in [("analytics", 1400, 1200), ("analytics-mobile", 390, 2320)]:
+                page.set_viewport_size({"width": width, "height": height})
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                page.screenshot(path=output / f"{name}.png")
+            page.get_by_label("Time range").select_option("1")
+            page.locator(".metrics dd").first.get_by_text("24", exact=True).wait_for()
             browser.close()
         finally:
             server.terminate()

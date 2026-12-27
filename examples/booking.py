@@ -116,7 +116,7 @@ def main():
                        temperature=0, num_ctx=2048, num_predict=96)
     agent = build_agent(model)
     with tracing_context(enabled=False), Client(
-        names=NAMES, port=args.port, session_id=session,
+        names=NAMES, models=["qwen2.5:0.5b"], port=args.port, session_id=session,
         capture="redacted" if args.redacted else "metadata",
     ) as client:
         config = {"configurable": {"thread_id": str(session)}, "run_name": "Booking agent"}

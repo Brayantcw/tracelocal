@@ -21,6 +21,7 @@ def run():
         server = subprocess.Popen([
             "target/release/tracelocal", "--db", f"{tmp}/demo.sqlite", "--http-port", "0",
             "--grpc-port", "0", "--allow-names", names, "--allow-fields", "message,pending,result,reply",
+            "--allow-models", "qwen2.5:0.5b",
         ], env=env, stdout=subprocess.PIPE, text=True)
         try:
             url = server.stdout.readline().split()[1]
@@ -58,6 +59,7 @@ def run():
                 if name == "Reserve table":
                     assert result["body"]["reference"] == "DEMO-1900"
                 assert any(s["kind"] == "llm" and s["output"] for s in spans)
+                assert any(s.get("model") == "qwen2.5:0.5b" for s in spans)
 
             browser = pw.chromium.launch(channel="chrome")
             page = browser.new_page(viewport={"width": 1520, "height": 1040})
