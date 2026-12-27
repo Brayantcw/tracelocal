@@ -9,8 +9,11 @@ fi
 
 url=http://127.0.0.1:4318
 export TRACELOCAL_KEY="${TRACELOCAL_KEY:-$(openssl rand -hex 24)}"
+export TRACELOCAL_LAUNCH_CODE="$(openssl rand -hex 32)"
 "$binary" --allow-names research,lookup,summarize &
 server=$!
+launch_code=$TRACELOCAL_LAUNCH_CODE
+unset TRACELOCAL_KEY TRACELOCAL_LAUNCH_CODE
 trap 'kill "$server" 2>/dev/null || true' EXIT
 trap 'exit 0' INT TERM HUP
 for attempt in {1..100}; do
@@ -20,9 +23,9 @@ for attempt in {1..100}; do
     fi
     if curl --noproxy '*' -fs --max-time 1 "$url/" >/dev/null &&
         lsof -nP -a -p "$server" -iTCP:4318 -sTCP:LISTEN >/dev/null; then
-        printf '%s' "$TRACELOCAL_KEY" | pbcopy
-        echo "Paste the key from your clipboard into TraceLocal. Press Ctrl+C here to stop."
-        open "$url/"
+        echo "Opening TraceLocal. Press Ctrl+C here to stop."
+        open "$url/#launch=$launch_code"
+        unset launch_code
         wait "$server"
         exit 0
     fi

@@ -10,8 +10,15 @@ validation results, remaining work and known limitations.
 ## Running on macOS
 
 After building once, double-click `TraceLocal.command` in Finder. It starts
-the native executable, copies a fresh local key to your clipboard and opens
-the browser. Paste the key to connect. Keep the Terminal window open; press
+the native executable and opens a signed-in browser tab without changing
+your clipboard. The launch link is single-use and expires after 60 seconds.
+The tab removes the code from its address and keeps a separate credential in
+session storage across refreshes. A fresh visit to the plain URL still needs
+a key. If you close the tab without saving a key, stop and relaunch the app.
+
+**Integrations → Copy local key** copies the current tab's credential for
+agents. With automatic sign-in, that key grants read and write access only
+until the server restarts. Keep the Terminal window open; press
 Ctrl+C to stop. The launcher does not insert sample data. To reuse a key
 shared with your agents, run `./TraceLocal.command` from a shell with
 `TRACELOCAL_KEY` already exported. Only run one server on the default ports.
@@ -169,7 +176,8 @@ other tracing integrations. Disable any cloud tracing separately.
 - OTLP/HTTP: `POST http://127.0.0.1:4318/v1/traces` (binary protobuf).
 - OTLP/gRPC: `127.0.0.1:4317` (plaintext). Ports can be changed with
   `--http-port` and `--grpc-port`. Both transports and the read APIs require
-  `x-tracelocal-key` with the value of `TRACELOCAL_KEY`.
+  `x-tracelocal-key` with the value of `TRACELOCAL_KEY` or the temporary
+  credential from the signed-in launcher tab.
 - `GET /api/v1/traces` and `GET /api/v1/traces/{trace_id}` return JSON;
   timestamps are Unix microseconds. Summaries count any failed span as failure.
 - By default only IDs, source, approved labels, normalized kinds, timing,

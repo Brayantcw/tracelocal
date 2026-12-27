@@ -6,7 +6,7 @@ use axum::{
     Router,
     body::Body,
     extract::{DefaultBodyLimit, Request},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     middleware::{self, Next},
     response::Response,
     routing::{get, post},
@@ -14,7 +14,14 @@ use axum::{
 use clap::Parser;
 use opentelemetry_proto::tonic::collector::trace::v1::trace_service_server::TraceServiceServer;
 use rust_embed::RustEmbed;
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
 use tokio::{net::TcpListener, sync::mpsc};
 
 #[derive(Parser)]
@@ -80,6 +87,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         names: Arc::new(opts.allow_names.into_iter().collect()),
         sender,
     };
+    let launch = std::env::var("TRACELOCAL_LAUNCH_CODE")
+        .ok()
+        .filter(|code| code.len() == 64 && code.bytes().all(|b| b.is_ascii_hexdigit()));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let claimed = Arc::new(AtomicBool::new(false));
+    let session = hex::encode(rand::random::<[u8; 32]>());
+    let http_session = session.clone();
     let http_key = key.clone();
     let app = Router::new()
         .route("/v1/traces", post(ingest::http))
@@ -93,7 +107,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let authorized = r
                 .headers()
                 .get("x-tracelocal-key")
-                .is_some_and(|v| v == http_key.as_str());
+                .is_some_and(|v| v == http_key.as_str() || v == http_session.as_str());
             async move {
                 if !authorized {
                     return Err(StatusCode::UNAUTHORIZED);
@@ -106,11 +120,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Ok(response)
             }
         }))
+        .route(
+            "/api/v1/launch",
+            post({
+                let session = session.clone();
+                move |headers: HeaderMap| async move {
+                    let valid = launch.as_ref().is_some_and(|expected| {
+                        headers
+                            .get("x-tracelocal-launch")
+                            .is_some_and(|v| v == expected.as_str())
+                    });
+                    if !valid || Instant::now() >= deadline || claimed.swap(true, Ordering::Relaxed)
+                    {
+                        return Err(StatusCode::UNAUTHORIZED);
+                    }
+                    Ok(([("cache-control", "no-store")], session))
+                }
+            }),
+        )
         .fallback(get(ui));
     let grpc = TraceServiceServer::with_interceptor(collector, move |r: tonic::Request<()>| {
         if r.metadata()
             .get("x-tracelocal-key")
-            .is_some_and(|v| v == key.as_str())
+            .is_some_and(|v| v == key.as_str() || v == session.as_str())
         {
             Ok(r)
         } else {

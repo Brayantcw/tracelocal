@@ -15,6 +15,7 @@ from cli_samples import samples
 def capture(output, executable):
     output.mkdir(parents=True, exist_ok=True)
     os.environ["TRACELOCAL_KEY"] = secrets.token_hex(24)
+    os.environ["TRACELOCAL_LAUNCH_CODE"] = secrets.token_hex(32)
     names = ["research", "lookup", "summarize", "review"]
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
         server = subprocess.Popen(
@@ -32,6 +33,19 @@ def capture(output, executable):
             page.get_by_label("Local key").fill(os.environ["TRACELOCAL_KEY"])
             page.get_by_text("Connect", exact=True).click()
             page.get_by_text("Waiting for traces").wait_for()
+            link = url + "/#launch=" + os.environ["TRACELOCAL_LAUNCH_CODE"]
+            page = browser.new_page(viewport={"width": 1360, "height": 820})
+            page.set_default_timeout(6000)
+            page.goto(link)
+            page.get_by_text("Waiting for traces").wait_for()
+            assert page.url == url + "/"
+            assert page.evaluate("sessionStorage.getItem('tracelocal.session')") != os.environ["TRACELOCAL_KEY"]
+            page.reload()
+            page.get_by_text("Waiting for traces").wait_for()
+            replay = browser.new_page()
+            replay.goto(link)
+            replay.get_by_text("Automatic sign-in failed", exact=False).wait_for(timeout=5000)
+            replay.close()
             page.screenshot(path=output / "empty.png")
             with Client(port=int(url.split(":")[-1]), names=names, capture="redacted") as client:
                 for i in range(6):

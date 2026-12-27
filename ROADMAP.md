@@ -19,7 +19,7 @@ inference local or disable a provider's own telemetry.
 | Ingestion | OTLP HTTP/protobuf on 4318 and gRPC on 4317; bounded queue, batched transactions, acknowledgment after commit | Interoperate with existing instrumentation; handle overload and retries |
 | Persistence | SQLite WAL and SQLx; schema upgrades, trace summaries, duplicate span suppression, out-of-order delivery | Single-user storage that survives restarts |
 | Explorer | Embedded React, TypeScript and Vite UI; two-second polling, recent metrics, search, source and failure filters | Keep the runtime independent of Node.js |
-| Distribution | Native macOS executable and `TraceLocal.command` launcher | Double-click startup, local browser, no Docker requirement |
+| Distribution | Native macOS executable and `TraceLocal.command` launcher | Single-use automatic sign-in, refreshable tab, no Docker requirement |
 | Instrumentation | Python decorators, context managers and LangChain callbacks usable with LangGraph | Preserve parent-child relationships without replacing the agent framework |
 | CLI setup | Copilot CLI and Claude Code launch commands, collector probe, last receipt time and distinct trace counts | Session-specific configuration without editing user settings |
 | Debugger phase 1 | Simplified execution tree, waterfall, span inspector, conversation, tool arguments/results and expandable JSON | Connect messages to their execution spans; show internal operations on demand |
@@ -74,7 +74,7 @@ API server.
 1. **Polish and validate phase 1.** Verify live Claude Code and a real
    LangGraph workflow. Improve approved tool/model labels, message ordering,
    call/result correlation, parallel calls and duplicate usage handling.
-   Add a one-click synthetic demo, easy key retrieval and explicit deletion.
+   Add a one-click synthetic demo, reopening a closed tab and explicit deletion.
 2. **Phase 2: agent visualization.** Interactive graphs (React Flow is a
    candidate), clickable nodes, agent handoffs, concurrent branches, loops,
    retries and critical paths. Group multi-turn traces into sessions and

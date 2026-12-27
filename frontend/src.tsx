@@ -114,8 +114,13 @@ function Waterfall({ trace, spans }: { trace: Trace; spans: Span[] }) {
   </article>;
 }
 
+const launchCode = new URLSearchParams(location.hash.slice(1)).get("launch");
+if (launchCode !== null) history.replaceState(null, "", location.pathname);
+const sessionName = "tracelocal.session";
+
 function App() {
-  const [key, setKey] = useState("");
+  const [key, setKey] = useState(() => launchCode ? "" : sessionStorage.getItem(sessionName) ?? "");
+  const [connecting, setConnecting] = useState(Boolean(launchCode));
   const [error, setError] = useState("");
   const [traces, setTraces] = useState<Trace[]>([]);
   const [selected, select] = useState("");
@@ -131,6 +136,26 @@ function App() {
   const visible = traces.filter(matches);
   const current = visible.find(t => t.trace_id === selected) ?? visible[0];
   useEffect(() => {
+    if (!launchCode) return;
+    async function signIn() {
+      try {
+        const response = await fetch("/api/v1/launch", {
+          method: "POST", cache: "no-store", redirect: "error",
+          headers: {"x-tracelocal-launch": launchCode!}
+        });
+        if (!response.ok) throw Error();
+        const token = await response.text();
+        sessionStorage.setItem(sessionName, token);
+        setKey(token);
+      } catch {
+        setError("Automatic sign-in failed. The launch link may have expired or already been used.");
+      } finally {
+        setConnecting(false);
+      }
+    }
+    signIn();
+  }, []);
+  useEffect(() => {
     if (!key) return;
     const controller = new AbortController();
     const signal = controller.signal;
@@ -140,8 +165,11 @@ function App() {
         signal, headers: {"x-tracelocal-key": key}, cache: "no-store"
       });
       if (response.status === 401) {
+        sessionStorage.removeItem(sessionName);
         setKey("");
-        throw Error("Invalid local key.");
+        setTraces([]);
+        setActivity([]);
+        throw Error("The local key is invalid or the server restarted. Use the newly opened dashboard.");
       }
       if (!response.ok) throw Error("Cannot read traces.");
       return response.json();
@@ -166,7 +194,7 @@ function App() {
       } catch (e) {
         if (!signal.aborted) { setSpans([]); setError((e as Error).message); }
       }
-        if (!signal.aborted) timer = window.setTimeout(refresh, 2000);
+      if (!signal.aborted) timer = window.setTimeout(refresh, 2000);
     }
     refresh();
     return () => { controller.abort(); clearTimeout(timer); };
@@ -179,12 +207,12 @@ function App() {
       </nav>}
       <span>Localhost · Metadata by default</span></header>
     {error && <p role="alert" className="error">{error}</p>}
-    {!key ? <form onSubmit={e => {
+    {connecting ? <p role="status">Connecting to TraceLocal…</p> : !key ? <form onSubmit={e => {
       e.preventDefault();
       setKey(String(new FormData(e.currentTarget).get("key")).trim());
     }}>
       <h2>Open trace explorer</h2>
-      <p>Enter the server’s TRACELOCAL_KEY. It stays in this tab’s memory.</p>
+      <p>Use the tab opened by TraceLocal.command for automatic sign-in. To connect manually, enter your local key from Integrations or TRACELOCAL_KEY.</p>
       <input type="password" name="key" aria-label="Local key" required autoComplete="off" />
       <button>Connect</button>
     </form> : setup ? <Integrations activity={activity} localKey={key} /> : <main>
