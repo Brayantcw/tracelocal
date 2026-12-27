@@ -58,6 +58,9 @@ API server.
 - **Claude Code:** beta trace fields mapped, including cached input tokens.
   Synthetic fixtures verified ingestion; live content parity still needs
   confirmation. Available fields depend on version and managed policy.
+- **LangGraph + Ollama:** the local booking demo uses Qwen 2.5 0.5B,
+  a real two-turn StateGraph, an in-memory checkpointer and simulated
+  availability/reservation tools. SDK tracing works without a proxy.
 - **Python:** sync/async nesting, LangChain runnables, callback messages,
   tool results and privacy checks exercised. Full LangGraph state inspection,
   streaming and replay require deeper framework integration.
@@ -72,8 +75,8 @@ API server.
 
 ## Next work, in priority order
 
-1. **Polish and validate phase 1.** Verify live Claude Code and a real
-   LangGraph workflow. Improve approved tool/model labels, message ordering,
+1. **Polish and validate phase 1.** Verify live Claude Code and more
+   LangGraph workflows. Improve approved tool/model labels, message ordering,
    call/result correlation, parallel calls and duplicate usage handling.
    Add reopening a closed tab and explicit deletion.
 2. **Phase 2 follow-ups.** The graph represents recorded parent-child

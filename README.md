@@ -80,6 +80,45 @@ Stop with `kill "$server_pid"`. The database persists across restarts.
 Use `--db /private/path/traces.sqlite` to override the default OS data
 directory. Metadata persists without expiration. TraceLocal does not encrypt SQLite.
 
+## Local LangGraph booking agent
+
+This optional example uses a real `qwen2.5:0.5b` model (397 MB) on Ollama
+at `127.0.0.1:11434`. The inventory is fictional and resets when the Python
+process exits. No external booking service is involved.
+
+```sh
+uv pip install -e 'sdk/python[booking]'
+ollama serve  # if needed, in a separate terminal
+ollama pull qwen2.5:0.5b
+```
+
+With TraceLocal running, copy **Integrations → Copy local key**, then run:
+
+```sh
+.venv/bin/python examples/booking.py --redacted
+.venv/bin/python examples/booking.py --interactive --redacted
+```
+
+Paste the key at the hidden prompt if `TRACELOCAL_KEY` isn't exported.
+Alternatively, with TraceLocal stopped, `./TraceLocal.command --booking-demo`
+launches both the dashboard and the scripted example with redacted capture.
+Omit `--redacted` from the Python command for metadata only.
+
+Try “Is a table for 2 available at 19:00 tonight?” then “Confirm”. The
+available times are 18:00 (4 seats), 19:00 (2 seats) and 20:30 (6 seats).
+Qwen extracts the request and phrases the replies; trust the inventory
+result for the actual demo state. The graph checks availability, stores
+the pending table in an in-memory checkpointer, and only calls the reservation
+tool on an explicit `Confirm`. The two turns share a TraceLocal session UUID.
+
+Open **Sessions → SDK / OTLP → Session history**. Select a span to inspect
+the graph. The callback option `agent_input="message"` records the root
+string input once per turn instead of repeated chat prompts when redacted
+capture is enabled. LangSmith tracing is disabled for this example.
+With the release binary, booking extra, Playwright and Chrome installed,
+`.venv/bin/python tests/booking_demo.py` runs the example against an isolated
+database and captures screenshots in `target/screenshots/booking/`.
+
 ## Graph and sessions
 
 Open **Sessions → Create demo session** for an offline two-turn calculator

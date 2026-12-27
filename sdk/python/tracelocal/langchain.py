@@ -15,8 +15,9 @@ def _text(content):
 
 
 class TraceLocalCallback(BaseCallbackHandler):
-    def __init__(self, client):
+    def __init__(self, client, *, agent_input=None):
         self.client = client
+        self.agent_input = agent_input
         self._active = {}
         self._lock = threading.Lock()
 
@@ -27,9 +28,16 @@ class TraceLocalCallback(BaseCallbackHandler):
             return self._active[run_id]
 
     def on_chain_start(self, serialized, inputs, **kwargs):
-        self._start("CHAIN", **kwargs)
+        root = self.agent_input is not None and kwargs.get("parent_run_id") is None
+        span = self._start("AGENT" if root else "CHAIN", **kwargs)
+        if root and self.client.capture == "redacted" and isinstance(inputs, dict):
+            value = inputs.get(self.agent_input)
+            if isinstance(value, str):
+                self.client._content(span, "user", value)
 
     def on_tool_start(self, serialized, input_str, **kwargs):
+        if not kwargs.get("name") and isinstance(serialized, dict):
+            kwargs["name"] = serialized.get("name")
         span = self._start("TOOL", **kwargs)
         self.client._content(span, "arguments", kwargs.get("inputs") or input_str)
 
@@ -38,7 +46,7 @@ class TraceLocalCallback(BaseCallbackHandler):
 
     def on_chat_model_start(self, serialized, messages, **kwargs):
         span = self._start("LLM", **kwargs)
-        if self.client.capture == "redacted":
+        if self.client.capture == "redacted" and self.agent_input is None:
             for group in messages:
                 if group and group[-1].type == "human":
                     self.client._content(span, "user", _text(group[-1].content))

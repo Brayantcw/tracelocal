@@ -82,7 +82,8 @@ function Debugger({ trace, spans, initial }: { trace: Trace; spans: Span[]; init
   const [tab, setTab] = useState("Graph");
   const [all, setAll] = useState(false);
   const full = tree(spans);
-  const simple = full.filter(([s]) => s.failed || s.content || !s.parent || (s.kind && s.kind !== "other"));
+  const simple = full.filter(([s]) => s.failed || s.content || !s.parent ||
+    (s.kind && s.kind !== "other" && !(s.kind === "chain" && s.name === "operation")));
   const ordered = all || !simple.length ? full : simple;
   const focus = ordered.find(([s]) => s.id === active)?.[0] ?? ordered[0]?.[0];
   const percent = (t: number) => `${100 * t / Math.max(1, trace.end - trace.start)}%`;

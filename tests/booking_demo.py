@@ -1,0 +1,77 @@
+"""Local Ollama smoke test; requires the booking extra and Chrome."""
+import http.client
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import tempfile
+
+from playwright.sync_api import sync_playwright
+
+
+def run():
+    output = Path("target/screenshots/booking")
+    output.mkdir(parents=True, exist_ok=True)
+    key = secrets.token_hex(24)
+    env = {**os.environ, "TRACELOCAL_KEY": key}
+    names = Path("TraceLocal.command").read_text().split('--allow-names "')[1].split('"')[0]
+    with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
+        server = subprocess.Popen([
+            "target/release/tracelocal", "--db", f"{tmp}/demo.sqlite", "--http-port", "0",
+            "--grpc-port", "0", "--allow-names", names,
+        ], env=env, stdout=subprocess.PIPE, text=True)
+        try:
+            url = server.stdout.readline().split()[1]
+            port = url.split(":")[-1]
+            subprocess.run([sys.executable, "examples/booking.py", "--port", port, "--redacted"],
+                           env=env, check=True, timeout=120)
+
+            def read(path):
+                conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=5)
+                conn.request("GET", "/api/v1/" + path, headers={"x-tracelocal-key": key})
+                return json.load(conn.getresponse())
+
+            session, = read("sessions")
+            print(session)
+            assert session["count"] == 2 and session["failures"] == 0 and session["tokens"] > 0
+            traces = read("sessions/" + session["session_id"])
+            for trace, name in zip(traces, ["Reserve table", "Check availability"], strict=True):
+                spans = read("traces/" + trace["trace_id"])
+                print([(s["name"], s["kind"], s["input"], s["output"]) for s in spans])
+                assert trace["name"] == "Booking agent"
+                root, = [s for s in spans if not s["parent"]]
+                assert root["kind"] == "agent"
+                user, = [e for s in spans for e in json.loads(s.get("content", "[]")) if e["role"] == "user"]
+                assert user == json.loads(root["content"])[0]
+                action, = [s for s in spans if s["kind"] == "tool"]
+                assert action["name"] == name
+                args, result = json.loads(action["content"])
+                assert args["body"] == {"guests": 2, "time": "19:00"}
+                if name == "Reserve table":
+                    assert result["body"]["reference"] == "DEMO-1900"
+                assert any(s["kind"] == "llm" and s["output"] for s in spans)
+
+            browser = pw.chromium.launch(channel="chrome")
+            page = browser.new_page(viewport={"width": 1520, "height": 1040})
+            page.set_default_timeout(6000)
+            page.goto(url)
+            page.get_by_label("Local key").fill(key)
+            page.get_by_text("Connect", exact=True).click()
+            page.get_by_text("Sessions", exact=True).click()
+            page.locator(".step").filter(has_text="Reserve table").click()
+            page.locator(".inspector").get_by_text("DEMO-1900", exact=False).first.wait_for()
+            page.screenshot(path=output / "graph.png")
+            page.get_by_text("Session history", exact=True).click()
+            page.locator(".turn").nth(1).wait_for()
+            page.set_viewport_size({"width": 1380, "height": 2100})
+            page.screenshot(path=output / "history.png", full_page=True)
+            browser.close()
+        finally:
+            server.terminate()
+            server.wait(timeout=5)
+
+
+if __name__ == "__main__":
+    run()

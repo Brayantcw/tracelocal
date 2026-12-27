@@ -10,10 +10,11 @@ fi
 url=http://127.0.0.1:4318
 export TRACELOCAL_KEY="${TRACELOCAL_KEY:-$(openssl rand -hex 24)}"
 export TRACELOCAL_LAUNCH_CODE="$(openssl rand -hex 32)"
-"$binary" --allow-names research,lookup,summarize &
+"$binary" --allow-names "research,lookup,summarize,Booking agent,Find table,Confirm table,Read request,Check availability,Reserve table,Write reply,Local Qwen" &
 server=$!
 launch_code=$TRACELOCAL_LAUNCH_CODE
-unset TRACELOCAL_KEY TRACELOCAL_LAUNCH_CODE
+demo_key=$TRACELOCAL_KEY
+unset TRACELOCAL_LAUNCH_CODE TRACELOCAL_KEY
 trap 'kill "$server" 2>/dev/null || true' EXIT
 trap 'exit 0' INT TERM HUP
 for attempt in {1..100}; do
@@ -26,6 +27,10 @@ for attempt in {1..100}; do
         echo "Opening TraceLocal. Press Ctrl+C here to stop."
         open "$url/#launch=$launch_code"
         unset launch_code
+        if [[ "${1:-}" == "--booking-demo" ]]; then
+            TRACELOCAL_KEY="$demo_key" .venv/bin/python examples/booking.py --redacted || echo "Demo failed; check the booking prerequisites in README.md." >&2
+        fi
+        unset demo_key
         wait "$server"
         exit 0
     fi

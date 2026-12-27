@@ -6,6 +6,7 @@ dependencies = ["opentelemetry-proto>=1.30,<2"]
 
 [project.optional-dependencies]
 langchain = ["langchain-core>=0.3,<2"]
+booking = ["langgraph>=1.1,<2", "langchain-ollama>=1,<2"]
 test = ["grpcio>=1.70", "langchain-core>=0.3,<2"]
 
 [build-system]
