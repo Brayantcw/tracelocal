@@ -1,0 +1,195 @@
+# TraceLocal
+
+A single-user, loopback-only trace explorer. The Rust service accepts OTLP
+protobuf via HTTP and gRPC, stores selected metadata in SQLite WAL, and serves
+the React dashboard. The release binary includes the built frontend.
+
+See [Project status and roadmap](ROADMAP.md) for design decisions, progress,
+validation results, remaining work and known limitations.
+
+## Running on macOS
+
+After building once, double-click `TraceLocal.command` in Finder. It starts
+the native executable, copies a fresh local key to your clipboard and opens
+the browser. Paste the key to connect. Keep the Terminal window open; press
+Ctrl+C to stop. The launcher does not insert sample data. To reuse a key
+shared with your agents, run `./TraceLocal.command` from a shell with
+`TRACELOCAL_KEY` already exported. Only run one server on the default ports.
+
+Docker is not required. The native process keeps both listeners on loopback
+and persists SQLite under your user account. A container would need separate
+network binding and persistent volume configuration.
+
+## Build
+
+Use stable Rust (edition 2024), Node 22.12+ and Python 3.11+ with uv.
+From the project root:
+
+```sh
+# If rustup is installed but cargo is not on PATH:
+export PATH="$(dirname "$(rustup which cargo)"):$PATH"
+npm --prefix frontend ci
+npm --prefix frontend run build
+cargo build --release --locked
+uv venv
+uv pip install -e 'sdk/python[langchain]'
+```
+
+Rebuild the frontend before compiling Rust when changing dashboard code.
+After building, the service and example run offline.
+
+## Visual review
+
+With Google Chrome installed, run `uv pip install playwright` in the project
+environment, then `.venv/bin/python tests/screenshots.py target/screenshots/release`.
+Use a different output directory per iteration. Chrome opens the release UI
+in an isolated browser with synthetic traces and a temporary database. The
+script captures login, empty, desktop, mobile and failure views and checks
+filtering and span selection. It never connects to the live trace store.
+
+## Run the demo
+
+In one terminal, from the project root:
+
+```sh
+export TRACELOCAL_KEY="$(openssl rand -hex 24)"
+./target/release/tracelocal --allow-names research,lookup,summarize &
+server_pid=$!
+```
+
+Once the server prints its address, use the same terminal:
+
+```sh
+.venv/bin/python examples/demo.py
+printf '%s' "$TRACELOCAL_KEY" | pbcopy  # macOS
+open http://127.0.0.1:4318
+```
+
+Paste the key into the dashboard. On other platforms use the same key in
+your browser and SDK environment. The dashboard polls every two seconds,
+showing the latest 100 traces and up to 2,000 spans per trace. Token totals
+sum all reported counts, so avoid reporting the same usage at multiple levels.
+Stop with `kill "$server_pid"`. The database persists across restarts.
+Use `--db /private/path/traces.sqlite` to override the default OS data
+directory. Metadata persists without expiration. TraceLocal does not encrypt SQLite.
+
+## Inspecting conversations
+
+Metadata-only is the default. To try the inspector offline, run
+`.venv/bin/python examples/conversation.py` with the server key exported.
+Open **research → Conversation**. Expand tool arguments and results, or
+click a span link to inspect timing. **Execution** hides routine internal
+spans unless expanded; **JSON** shows retained data, never the raw OTLP request.
+
+For a new Copilot CLI or Claude Code session, select **Include redacted
+messages and tool calls** before copying the command. The generated command
+opts in for that process and its inheriting children. Stop that process and
+use the default command to stop capture. Existing metadata cannot be recovered
+as text. The inspector shows only fields the provider actually exports.
+
+For Python use `Client(capture="redacted")`. With `client.span(...) as data`,
+set `user`, `assistant`, `arguments` or `result` in `data` explicitly.
+The LangChain/LangGraph callback automatically takes the latest human input
+when it ends a chat input batch, assistant text and tool inputs/outputs.
+It does not collect graph state or system messages as separate fields.
+
+**Privacy boundary:** Anyone with the local key can opt in per export using
+`x-tracelocal-capture: redacted` and can read retained content. Raw fields
+travel to the local decoder, including any extra context sent by a CLI.
+Before the server write queue, supported fields are filtered for common
+credential patterns, sensitive JSON keys, email addresses and phone-like
+numbers. This is best effort, not anonymization: code, names, free text and
+unrecognized secrets can remain. Do not enable for data that cannot be stored.
+Keep metadata-only if raw content cannot be sent to the local process.
+
+The collector skips oversized entries (16 KiB per span budget, 24 entries).
+Reads exclude content 24 hours after ingestion. The server clears expired
+columns on startup and every minute while running. WAL files and backups
+may retain older pages; this is not guaranteed physical erasure.
+
+## GitHub Copilot CLI and Claude Code
+
+Open **Integrations** and select the CLI. **Test local collector** submits
+an empty protobuf request to verify the key and endpoint without creating
+a trace. Copy the launch command into a Bash or Zsh terminal in your project.
+If `TRACELOCAL_KEY` is not exported, paste the local key at the hidden prompt.
+Run a task in the new session. Existing sessions are not changed.
+
+The collector accepts traces, not OTLP metrics or logs. Copilot CLI can
+also attempt metrics exports, which this server does not support. Claude
+Code needs a version supporting beta tracing. Check managed telemetry
+policies before use: they can override the destination, headers or content
+settings. These settings do not redirect inference or disable vendor telemetry.
+
+The dashboard tracks distinct trace IDs per source and the local receipt
+time of the last new span, not whether a CLI process is running. Unknown
+and historical spans remain under Other / SDK. For mixed traces Explorer
+shows the most recently received recognized source. Claude input totals
+include cache reads and cache creation. Dynamic model and tool names are
+replaced by fixed labels. The server upgrades the existing database on
+startup; use the new binary for subsequent launches.
+
+## Instrumentation
+
+```python
+from tracelocal import Client
+
+with Client(names=["agent", "generate"]) as client:
+    @client.trace("agent", "AGENT")
+    def run():
+        with client.span("generate", "LLM") as usage:
+            usage.update(input_tokens=120, output_tokens=20)
+
+    run()
+print(client.dropped)
+```
+
+Use static, non-sensitive names, approved both in `Client(names=...)` and
+the server's `--allow-names` list. Other names become `operation`.
+The client supports regular functions and coroutines, not streaming generators.
+The context manager flushes the bounded background queue. Failed or overflowing
+exports increment `dropped`; the SDK does not retry.
+
+For a LangChain runnable or a LangGraph graph using LangChain callbacks:
+
+```python
+from tracelocal import Client
+from tracelocal.langchain import TraceLocalCallback
+
+with Client() as client:
+    result = graph.invoke(inputs, config={"callbacks": [TraceLocalCallback(client)]})
+```
+
+The callback tracks chains, tools, retrievers and model calls. It reads token
+counts from chat message `usage_metadata` when available. It does not disable
+other tracing integrations. Disable any cloud tracing separately.
+
+## Protocol and privacy boundary
+
+- OTLP/HTTP: `POST http://127.0.0.1:4318/v1/traces` (binary protobuf).
+- OTLP/gRPC: `127.0.0.1:4317` (plaintext). Ports can be changed with
+  `--http-port` and `--grpc-port`. Both transports and the read APIs require
+  `x-tracelocal-key` with the value of `TRACELOCAL_KEY`.
+- `GET /api/v1/traces` and `GET /api/v1/traces/{trace_id}` return JSON;
+  timestamps are Unix microseconds. Summaries count any failed span as failure.
+- By default only IDs, source, approved labels, normalized kinds, timing,
+  failure flags and integer token counts are stored. Use random opaque IDs. Generic OTLP
+  clients must also filter **before export**: unlike the included SDK, they may
+  send raw content to the local decoder. Only sanitized rows enter the queue.
+- Maximum 512 spans and 4 MiB per export. The service acknowledges after
+  commit; retry a busy response (HTTP 503 / gRPC UNAVAILABLE) with the same
+  IDs. The first write wins for each `(trace_id, span_id)`.
+
+## Integration checks and benchmark
+
+```sh
+uv pip install -e 'sdk/python[test]'
+cargo build --locked
+.venv/bin/python tests/integration.py
+.venv/bin/python tests/throughput.py
+```
+
+The benchmark starts the release executable with a temporary database and
+four concurrent HTTP clients. It sends 200 batches of 500 synthetic spans,
+then checks the stored span and trace counts. It measures a short burst, not
+steady-state performance, live dashboard load, or SDK overhead.

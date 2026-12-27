@@ -1,0 +1,174 @@
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::StatusCode,
+};
+use serde::Serialize;
+use sqlx::{
+    FromRow, SqlitePool,
+    sqlite::{SqliteConnectOptions, SqliteJournalMode},
+};
+use tokio::sync::{mpsc, oneshot};
+
+#[derive(Default, FromRow, Serialize)]
+pub struct Span {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    pub expires: Option<i64>,
+    pub source: String,
+    pub trace_id: String,
+    pub id: String,
+    pub parent: String,
+    pub name: String,
+    pub kind: String,
+    pub start: i64,
+    pub end: i64,
+    pub failed: bool,
+    pub input: i64,
+    pub output: i64,
+}
+
+#[derive(FromRow, Serialize)]
+pub struct Trace {
+    source: String,
+    trace_id: String,
+    name: String,
+    start: i64,
+    end: i64,
+    failed: bool,
+    tokens: i64,
+    count: i64,
+}
+
+pub async fn open(path: &std::path::Path) -> sqlx::Result<SqlitePool> {
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .pragma("secure_delete", "ON")
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal);
+    let db = SqlitePool::connect_with(options).await?;
+    let mut tx = db.begin().await?;
+    sqlx::raw_sql(include_str!("schema.sql"))
+        .execute(&mut *tx)
+        .await?;
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut *tx)
+        .await?;
+    if version == 0 {
+        sqlx::raw_sql(include_str!("sources.sql"))
+            .execute(&mut *tx)
+            .await?;
+    }
+    if version < 2 {
+        sqlx::raw_sql(
+            "ALTER TABLE spans ADD COLUMN content TEXT;
+            ALTER TABLE spans ADD COLUMN expires INTEGER;
+            CREATE INDEX content_expiration ON spans(expires) WHERE expires IS NOT NULL;
+            PRAGMA user_version=2;",
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    sqlx::query(PURGE).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(db)
+}
+
+const PURGE: &str = "UPDATE spans SET content=NULL, expires=NULL WHERE expires<=unixepoch()";
+
+pub async fn expire(db: SqlitePool) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        if sqlx::query(PURGE).execute(&db).await.is_err() {
+            eprintln!("Content cleanup failed; retrying in one minute");
+        }
+    }
+}
+
+pub struct Write {
+    pub rows: Vec<Span>,
+    pub done: oneshot::Sender<bool>,
+}
+
+async fn commit(db: &SqlitePool, batch: &[Write]) -> sqlx::Result<()> {
+    let mut tx = db.begin().await?;
+    for job in batch {
+        let mut query = sqlx::QueryBuilder::new(
+            "INSERT INTO spans (trace_id,id,parent,name,kind,start,end,failed,input,output,source,content,expires) ",
+        );
+        query.push_values(&job.rows, |mut b, s| {
+            b.push_bind(&s.trace_id)
+                .push_bind(&s.id)
+                .push_bind(&s.parent)
+                .push_bind(&s.name)
+                .push_bind(&s.kind)
+                .push_bind(s.start)
+                .push_bind(s.end)
+                .push_bind(s.failed)
+                .push_bind(s.input)
+                .push_bind(s.output)
+                .push_bind(&s.source)
+                .push_bind(&s.content)
+                .push_bind(s.expires);
+        });
+        query.push(" ON CONFLICT(trace_id,id) DO NOTHING");
+        query.build().persistent(false).execute(&mut *tx).await?;
+    }
+    tx.commit().await
+}
+
+pub async fn writer(db: SqlitePool, mut jobs: mpsc::Receiver<Write>) {
+    let mut batch = Vec::new();
+    while jobs.recv_many(&mut batch, 8).await != 0 {
+        let ok = commit(&db, &batch).await.is_ok();
+        for job in batch.drain(..) {
+            let _ = job.done.send(ok);
+        }
+    }
+}
+
+pub async fn recent(State(db): State<SqlitePool>) -> Result<Json<Vec<Trace>>, StatusCode> {
+    sqlx::query_as(
+        "SELECT traces.*, COALESCE((SELECT source FROM trace_sources
+        WHERE trace_id=traces.trace_id ORDER BY received DESC, source LIMIT 1), 'other') AS source
+        FROM traces ORDER BY start DESC LIMIT 100",
+    )
+    .fetch_all(&db)
+    .await
+    .map(Json)
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+#[derive(FromRow, Serialize)]
+pub struct Integration {
+    source: String,
+    count: i64,
+    received: i64,
+}
+
+pub async fn integrations(
+    State(db): State<SqlitePool>,
+) -> Result<Json<Vec<Integration>>, StatusCode> {
+    sqlx::query_as("SELECT * FROM integration_stats")
+        .fetch_all(&db)
+        .await
+        .map(Json)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+pub async fn detail(
+    State(db): State<SqlitePool>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<Span>>, StatusCode> {
+    sqlx::query_as(
+        "SELECT trace_id,id,parent,name,kind,start,end,failed,input,output,source,
+        CASE WHEN expires>unixepoch() THEN content END AS content,
+        CASE WHEN expires>unixepoch() THEN expires END AS expires
+        FROM spans WHERE trace_id=? ORDER BY start, id LIMIT 2000",
+    )
+    .bind(id)
+    .fetch_all(&db)
+    .await
+    .map(Json)
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}

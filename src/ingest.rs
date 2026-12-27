@@ -1,0 +1,230 @@
+use crate::storage::{Span, Write};
+use axum::{
+    body::Bytes,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+};
+use opentelemetry_proto::tonic::{
+    collector::trace::v1::{
+        ExportTraceServiceRequest as Export, ExportTraceServiceResponse as Ack,
+        trace_service_server::TraceService,
+    },
+    common::v1::any_value::Value,
+};
+use prost::Message;
+use std::{collections::HashSet, sync::Arc};
+use tokio::sync::{mpsc, oneshot};
+use tonic::{Request, Response, Status};
+
+#[derive(Clone)]
+pub struct Collector {
+    pub key: Arc<str>,
+    pub names: Arc<HashSet<String>>,
+    pub sender: mpsc::Sender<Write>,
+}
+
+fn claude_operation(name: &str) -> Option<(&'static str, &'static str)> {
+    Some(match name {
+        "claude_code.interaction" => ("Interaction", "agent"),
+        "claude_code.llm_request" => ("Model request", "llm"),
+        "claude_code.tool" => ("Tool call", "tool"),
+        "claude_code.tool.execution" => ("Tool execution", "tool"),
+        "claude_code.tool.blocked_on_user" => ("Permission wait", "tool"),
+        "claude_code.hook" => ("Hook", "hook"),
+        _ => return None,
+    })
+}
+
+impl Collector {
+    fn sanitize(&self, request: Export, capture: bool) -> Result<Vec<Span>, Status> {
+        let mut rows = Vec::new();
+        for resource in request.resource_spans {
+            let service = resource.resource.as_ref().and_then(|r| {
+                r.attributes.iter().find_map(|a| {
+                    if a.key == "service.name"
+                        && let Some(Value::StringValue(v)) = a.value.as_ref()?.value.as_ref()
+                    {
+                        return Some(v.as_str());
+                    }
+                    None
+                })
+            });
+            for scope in resource.scope_spans {
+                let copilot = service == Some("github-copilot")
+                    || scope
+                        .scope
+                        .as_ref()
+                        .is_some_and(|s| s.name == "github.copilot");
+                for s in scope.spans {
+                    if rows.len() == 512 {
+                        return Err(Status::resource_exhausted("maximum 512 spans per export"));
+                    }
+                    let valid = |id: &[u8], len| id.len() == len && id.iter().any(|b| *b != 0);
+                    if !valid(&s.trace_id, 16)
+                        || !valid(&s.span_id, 8)
+                        || !(s.parent_span_id.is_empty() || valid(&s.parent_span_id, 8))
+                        || s.end_time_unix_nano < s.start_time_unix_nano
+                        || s.end_time_unix_nano > i64::MAX as u64
+                    {
+                        return Err(Status::invalid_argument(
+                            "invalid span identifiers or times",
+                        ));
+                    }
+                    let operation = claude_operation(&s.name);
+                    let source = if operation.is_some()
+                        || matches!(service, Some("claude-code" | "claude_code"))
+                    {
+                        "claude"
+                    } else if copilot {
+                        "copilot"
+                    } else {
+                        "other"
+                    };
+                    let mut row = Span {
+                        source: source.into(),
+                        trace_id: hex::encode(&s.trace_id),
+                        id: hex::encode(&s.span_id),
+                        parent: hex::encode(&s.parent_span_id),
+                        start: (s.start_time_unix_nano / 1000) as i64,
+                        end: (s.end_time_unix_nano / 1000) as i64,
+                        failed: s.status.as_ref().is_some_and(|status| status.code == 2),
+                        name: self
+                            .names
+                            .get(&s.name)
+                            .cloned()
+                            .unwrap_or_else(|| "operation".into()),
+                        ..Default::default()
+                    };
+                    let mut claude_tokens = [0; 4];
+                    if capture {
+                        row.content = crate::content::extract(&s, source, &self.key);
+                        if row.content.is_some() {
+                            row.expires = Some(
+                                std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .unwrap_or_default()
+                                    .as_secs() as i64
+                                    + 86400,
+                            );
+                        }
+                    }
+                    let claude_model = s.name == "claude_code.llm_request";
+                    for attr in s.attributes {
+                        match (attr.key.as_str(), attr.value.and_then(|v| v.value)) {
+                            (key, Some(Value::IntValue(n @ 0..=2_147_483_647))) if claude_model => {
+                                match key {
+                                    "input_tokens" => claude_tokens[0] = n,
+                                    "cache_read_tokens" => claude_tokens[1] = n,
+                                    "cache_creation_tokens" => claude_tokens[2] = n,
+                                    "output_tokens" => claude_tokens[3] = n,
+                                    _ => {}
+                                }
+                            }
+                            ("request_status", Some(Value::StringValue(v)))
+                                if claude_model && v == "failed" =>
+                            {
+                                row.failed = true
+                            }
+                            (
+                                "gen_ai.usage.input_tokens" | "llm.token_count.prompt",
+                                Some(Value::IntValue(n @ 0..=2_147_483_647)),
+                            ) => row.input = n,
+                            (
+                                "gen_ai.usage.output_tokens" | "llm.token_count.completion",
+                                Some(Value::IntValue(n @ 0..=2_147_483_647)),
+                            ) => row.output = n,
+                            (
+                                "openinference.span.kind" | "gen_ai.operation.name",
+                                Some(Value::StringValue(kind)),
+                            ) => {
+                                row.kind = match kind.as_str() {
+                                    "AGENT" | "invoke_agent" => "agent",
+                                    "CHAIN" => "chain",
+                                    "LLM" | "chat" | "generate_content" | "text_completion" => {
+                                        "llm"
+                                    }
+                                    "TOOL" | "execute_tool" => "tool",
+                                    "RETRIEVER" | "retrieval" => "retriever",
+                                    "EMBEDDING" | "embeddings" => "embedding",
+                                    _ => "other",
+                                }
+                                .into();
+                            }
+                            _ => {}
+                        }
+                    }
+                    if claude_model {
+                        row.input = claude_tokens[..3].iter().sum();
+                        row.output = claude_tokens[3];
+                    }
+                    if let Some((name, kind)) = operation {
+                        row.name = name.into();
+                        row.kind = kind.into();
+                    } else if source == "copilot" {
+                        let (name, kind) = match s.name.split_ascii_whitespace().next() {
+                            Some("invoke_agent") => ("Agent interaction", "agent"),
+                            Some("chat") => ("Model request", "llm"),
+                            Some("execute_tool") => ("Tool execution", "tool"),
+                            Some("plan") => ("Plan", "chain"),
+                            _ => ("Operation", row.kind.as_str()),
+                        };
+                        row.name = name.into();
+                        row.kind = kind.into();
+                    }
+                    rows.push(row);
+                }
+            }
+        }
+        Ok(rows)
+    }
+
+    async fn submit(&self, request: Export, capture: bool) -> Result<Ack, Status> {
+        let rows = self.sanitize(request, capture)?;
+        if !rows.is_empty() {
+            let (done, result) = oneshot::channel();
+            self.sender
+                .try_send(Write { rows, done })
+                .map_err(|_| Status::unavailable("writer busy"))?;
+            if result.await != Ok(true) {
+                return Err(Status::unavailable("write failed"));
+            }
+        }
+        Ok(Ack::default())
+    }
+}
+
+#[tonic::async_trait]
+impl TraceService for Collector {
+    async fn export(&self, request: Request<Export>) -> Result<Response<Ack>, Status> {
+        let capture = request
+            .metadata()
+            .get("x-tracelocal-capture")
+            .is_some_and(|v| v == "redacted");
+        self.submit(request.into_inner(), capture)
+            .await
+            .map(Response::new)
+    }
+}
+
+pub async fn http(
+    State(c): State<Collector>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<([(&'static str, &'static str); 1], Vec<u8>), StatusCode> {
+    let request = Export::decode(body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let capture = headers
+        .get("x-tracelocal-capture")
+        .is_some_and(|v| v == "redacted");
+    let ack = c
+        .submit(request, capture)
+        .await
+        .map_err(|e| match e.code() {
+            tonic::Code::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            tonic::Code::ResourceExhausted => StatusCode::PAYLOAD_TOO_LARGE,
+            _ => StatusCode::BAD_REQUEST,
+        })?;
+    Ok((
+        [("content-type", "application/x-protobuf")],
+        ack.encode_to_vec(),
+    ))
+}

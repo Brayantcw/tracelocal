@@ -1,0 +1,83 @@
+* { box-sizing: border-box }
+.profile, .entry { border-radius: 10px; background: #f3f6fb; padding: 14px 18px; margin: 12px 0 }
+.profile label { padding-top: 0 }
+.profile small:last-child { margin: 0 }
+.tabs { display: flex; gap: 6px; margin: 18px 0 12px; flex-wrap: wrap }
+.tabs button, .entry button { width: auto; margin: 0; padding: 8px 12px; font-size: 14px; color: #1c4654 }
+.entry { border-left: 3px solid #6992cc; display: flow-root }
+.entry.assistant { background: #eaf9f5; border-color: #139987 }
+.entry.arguments, .entry.result { background: #f6f4fb; border-color: #977acf }
+.entry button { float: right; background: transparent; padding: 2px; border: 0; color: #41607a; font: 12px monospace; max-width: 60% }
+.entry button:hover { text-decoration: underline }
+.entry div, .entry pre, .json { white-space: pre-wrap; clear: both; margin: 10px 0 0; overflow-wrap: anywhere; line-height: 1.5 }
+.entry pre, .json { font-size: 13px; max-height: 50vh; overflow: auto }
+.json { background: #11233b; color: #e3f6ff; padding: 14px; border-radius: 8px }
+summary { cursor: pointer; font-weight: 600 }
+.inspector summary { margin-top: 16px; font-size: 13px; color: #116c65 }
+body { background: #f4f7fa; color: #17263c; font: 15px system-ui }
+header { background: #11233b; color: white; padding: 20px 4%; display: flex; align-items: center; justify-content: space-between }
+b { font-size: 22px }
+header span { color: #82e3cf; font-size: 13px }
+header { flex-wrap: wrap; gap: 12px }
+nav, .actions, .integrations .heading div { display: flex; gap: 8px; align-items: center; flex-wrap: wrap }
+nav button, .actions button, .integrations .heading button { width: auto; margin: 0; font-size: 14px; font-weight: 600; padding: 8px 14px }
+nav button { color: white; background: transparent; border: none }
+nav button[aria-pressed=true] { background: #23425e; color: #82e3cf }
+nav button:hover { background: #315474 }
+.actions button:first-child { background: #116c65; color: white }
+.integrations p { line-height: 1.55; margin: 14px 0 }
+.integrations ol { padding-left: 24px }
+.integrations li { padding: 14px 0 6px 6px; border-top: 1px solid #e6ebef }
+.integrations li p { margin: 6px 0 10px }
+.integrations li::marker, summary { color: #116c65; font-weight: 600 }
+.integrations summary { font-size: 13px; margin: 12px 0; cursor: pointer }
+.integrations li + li button:first-child { background: white; color: #116c65 }
+.integrations aside { max-height: none }
+.integrations pre { background: #11233b; color: #e3f6ff; padding: 18px; border-radius: 10px; font: 13px/1.55 monospace; white-space: pre-wrap; overflow-wrap: anywhere }
+select { font: inherit; background: white; color: inherit; width: 100%; padding: 9px; margin-top: 8px; border: 1px solid #dce4ed; border-radius: 8px }
+main { margin: 24px auto; width: 92%; max-width: 1500px; display: grid; grid-template-columns: 320px 1fr; gap: 20px; align-items: start }
+main > section { grid-column: 1 / -1 }
+.heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap }
+h1 { font-size: 26px; letter-spacing: -.8px; margin: 0 }
+dl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 16px 0 0; gap: 14px }
+dt, .labels, label { color: #526980; font-size: 13px; font-weight: 500 }
+dd { margin: 6px 0 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere }
+.metrics div { padding: 16px 20px; background: #fff; border: 1px solid #dce4ed; border-radius: 12px }
+.metrics dd { font-size: clamp(18px, 2vw, 26px); font-weight: 650; letter-spacing: -.6px }
+label { display: flex; align-items: center; gap: 6px; padding: 10px 0 4px; cursor: pointer }
+input[type=checkbox] { width: auto; accent-color: #116c65 }
+.inspector { background: #f4f7fa; border-radius: 10px; padding: 14px; margin-top: 20px }
+.inspector dl { grid-template-columns: repeat(auto-fit,minmax(144px, 1fr)); font-size: 14px }
+article, aside, form { background: white; box-shadow: 0 3px 18px #17263c09; border: 1px solid #dce4ed; border-radius: 14px; padding: 22px; min-width: 0; overflow-wrap: anywhere }
+form { max-width: 460px; margin: 12vh auto }
+input, button { width: 100%; font: inherit; padding: 12px; border-radius: 8px; border: 1px solid #dce4ed }
+button { cursor: pointer; background: white; margin-top: 8px; text-align: left }
+form button { color: white; background: #116c65; text-align: center }
+aside button:hover, button[aria-pressed=true] { background: #ebfaf7; border-color: #45af9f }
+aside { max-height: 66vh; overflow: auto }
+h2 { margin: 8px 0 16px }
+em { float: right; font: 13px monospace; color: #466180 }
+small, p { display: block; color: #526980; margin: 6px 0 12px }
+.row, .labels { display: grid; grid-template-columns: minmax(0, 38%) 1fr 90px; gap: 12px; align-items: center; padding: 12px; margin-top: 4px }
+.labels { margin-top: 20px; background: #f4f7fa; border-radius: 8px }
+.labels span:last-child { text-align: right }
+.row { border-color: transparent; overflow-wrap: anywhere }
+.row:hover { background: #f1faf9 }
+.row small, button small { margin-bottom: 0 }
+.track { position: relative; height: 10px; background: #edf2f8; border-radius: 4px }
+i { position: absolute; background: #149887; min-width: 3px; height: 100%; border-radius: inherit }
+code { text-align: right }
+.error { color: #b62439 }
+[role=alert] { text-align: center }
+@media (max-width: 850px) { main { grid-template-columns: 1fr } aside { max-height: 34vh } }
+@media (max-width: 640px) {
+  nav { order: 3; width: 100% }
+  .integrations .heading { gap: 10px }
+  .integrations pre { padding: 12px; font-size: 12px }
+  main { margin: 16px auto; gap: 12px }
+  dl { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 6px; gap: 8px }
+  .metrics div, article, aside { padding: 12px }
+  .row, .labels { font-size: 13px; padding: 9px 5px; gap: 6px; grid-template-columns: 44% 1fr 72px }
+  .inspector dl { grid-template-columns: 1fr 1fr }
+  form { margin: 10vh 12px }
+}

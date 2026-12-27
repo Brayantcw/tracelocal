@@ -1,0 +1,132 @@
+mod content;
+mod ingest;
+mod storage;
+
+use axum::{
+    Router,
+    body::Body,
+    extract::{DefaultBodyLimit, Request},
+    http::StatusCode,
+    middleware::{self, Next},
+    response::Response,
+    routing::{get, post},
+};
+use clap::Parser;
+use opentelemetry_proto::tonic::collector::trace::v1::trace_service_server::TraceServiceServer;
+use rust_embed::RustEmbed;
+use std::{path::PathBuf, sync::Arc};
+use tokio::{net::TcpListener, sync::mpsc};
+
+#[derive(Parser)]
+struct Options {
+    #[arg(long)]
+    db: Option<PathBuf>,
+    #[arg(long, value_delimiter = ',')]
+    allow_names: Vec<String>,
+    #[arg(long, default_value_t = 4318)]
+    http_port: u16,
+    #[arg(long, default_value_t = 4317)]
+    grpc_port: u16,
+}
+
+#[derive(RustEmbed)]
+#[folder = "frontend/dist/"]
+struct Ui;
+
+async fn ui(uri: axum::http::Uri) -> Result<Response, StatusCode> {
+    let file = match uri.path() {
+        "/" => "index.html",
+        path => &path[1..],
+    };
+    let asset = Ui::get(file).ok_or(StatusCode::NOT_FOUND)?;
+    let mime = match file.rsplit('.').next() {
+        Some("js") => "text/javascript",
+        Some("css") => "text/css",
+        _ => "text/html",
+    };
+    Ok(Response::builder().header("content-type", mime)
+        .header("content-security-policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
+        .body(Body::from(asset.data.into_owned())).unwrap())
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let opts = Options::parse();
+    let key = std::env::var("TRACELOCAL_KEY").unwrap_or_default();
+    if key.len() < 16 || !key.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err("Set TRACELOCAL_KEY to at least 16 random alphanumeric characters".into());
+    }
+    let path = match opts.db {
+        Some(p) => p,
+        None => {
+            let dir = dirs::data_local_dir()
+                .ok_or("provide --db")?
+                .join("tracelocal");
+            std::fs::create_dir_all(&dir)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+            }
+            dir.join("traces.sqlite")
+        }
+    };
+    let db = storage::open(&path).await?;
+    tokio::spawn(storage::expire(db.clone()));
+    let (sender, receiver) = mpsc::channel(32);
+    tokio::spawn(storage::writer(db.clone(), receiver));
+    let collector = ingest::Collector {
+        key: Arc::from(key.as_str()),
+        names: Arc::new(opts.allow_names.into_iter().collect()),
+        sender,
+    };
+    let http_key = key.clone();
+    let app = Router::new()
+        .route("/v1/traces", post(ingest::http))
+        .with_state(collector.clone())
+        .route("/api/v1/traces", get(storage::recent))
+        .route("/api/v1/integrations", get(storage::integrations))
+        .route("/api/v1/traces/{id}", get(storage::detail))
+        .with_state(db)
+        .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
+        .route_layer(middleware::from_fn(move |r: Request, next: Next| {
+            let authorized = r
+                .headers()
+                .get("x-tracelocal-key")
+                .is_some_and(|v| v == http_key.as_str());
+            async move {
+                if !authorized {
+                    return Err(StatusCode::UNAUTHORIZED);
+                }
+                let mut response = next.run(r).await;
+                response.headers_mut().insert(
+                    "cache-control",
+                    axum::http::HeaderValue::from_static("no-store"),
+                );
+                Ok(response)
+            }
+        }))
+        .fallback(get(ui));
+    let grpc = TraceServiceServer::with_interceptor(collector, move |r: tonic::Request<()>| {
+        if r.metadata()
+            .get("x-tracelocal-key")
+            .is_some_and(|v| v == key.as_str())
+        {
+            Ok(r)
+        } else {
+            Err(tonic::Status::unauthenticated("missing or invalid key"))
+        }
+    });
+    let http = TcpListener::bind(("127.0.0.1", opts.http_port)).await?;
+    println!(
+        "TraceLocal http://{} | {}",
+        http.local_addr()?,
+        path.display()
+    );
+    tokio::select! {
+        result = axum::serve(http, app) => result?,
+        result = tonic::transport::Server::builder().add_service(grpc).serve(([127,0,0,1], opts.grpc_port).into()) => result?,
+        _ = tokio::signal::ctrl_c() => {}
+    }
+    Ok(())
+}

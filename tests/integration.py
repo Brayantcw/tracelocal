@@ -1,0 +1,191 @@
+import asyncio
+import http.client
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import sqlite3
+import subprocess
+import tempfile
+import time
+import unittest
+
+import grpc
+from cli_samples import samples
+from langchain_core.runnables import RunnableLambda
+from langchain_core.messages import HumanMessage, AIMessage, SystemMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, LLMResult
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2_grpc import TraceServiceStub
+from tracelocal import Client
+from tracelocal.langchain import TraceLocalCallback
+
+MARKER = "must-never-be-saved-19873"
+
+
+class Integration(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.directory = Path(tmp.name)
+        self.key = secrets.token_hex(24)
+        with socket.socket() as a, socket.socket() as b:
+            a.bind(("127.0.0.1", 0))
+            b.bind(("127.0.0.1", 0))
+            self.http = a.getsockname()[1]
+            self.grpc = b.getsockname()[1]
+        os.environ["TRACELOCAL_KEY"] = self.key
+        server = subprocess.Popen([
+            "target/debug/tracelocal", "--db", str(self.directory / "db"),
+            "--http-port", str(self.http), "--grpc-port", str(self.grpc),
+            "--allow-names", "agent,lookup",
+        ], stdout=subprocess.DEVNULL)
+        self.addCleanup(server.wait, 5)
+        self.addCleanup(server.terminate)
+        for _ in range(100):
+            try:
+                if self.request("/")[0] == 200:
+                    return
+            except ConnectionError:
+                time.sleep(.03)
+        self.fail("server did not start")
+
+    def request(self, path, body=None, key=None, capture="metadata"):
+        conn = http.client.HTTPConnection("127.0.0.1", self.http, timeout=3)
+        try:
+            conn.request("GET" if body is None else "POST", path, body,
+                         {"x-tracelocal-key": self.key if key is None else key,
+                          "x-tracelocal-capture": capture})
+            r = conn.getresponse()
+            return r.status, r.read()
+        finally:
+            conn.close()
+
+    def read(self, suffix=""):
+        status, data = self.request("/api/v1/traces" + suffix)
+        self.assertEqual(status, 200)
+        self.assertNotIn(MARKER.encode(), data)
+        return json.loads(data)
+
+    def test_cli_sources(self):
+        path = "/api/v1/integrations"
+        self.assertEqual(self.request(path, key="")[0], 401)
+        for _ in range(2):
+            self.assertEqual(self.request("/v1/traces", samples(MARKER))[0], 200)
+        stats = json.loads(self.request(path)[1])
+        self.assertEqual({r["source"]: r["count"] for r in stats}, {"claude": 1, "copilot": 1})
+        self.assertTrue(all(abs(time.time() - r["received"]) < 10 for r in stats))
+        runs = self.read()
+        self.assertEqual({r["source"]: r["tokens"] for r in runs}, {"claude": 18, "copilot": 20})
+        for run in runs:
+            root, model = self.read("/" + run["trace_id"])
+            self.assertEqual((root["kind"], model["kind"]), ("agent", "llm"))
+            self.assertEqual(model["name"], "Model request")
+        for file in self.directory.iterdir():
+            self.assertNotIn(MARKER.encode(), file.read_bytes())
+
+    def test_redacted_cli(self):
+        req = ExportTraceServiceRequest.FromString(samples("private"))
+        copilot, claude = [r.scope_spans[0].spans for r in req.resource_spans]
+        copilot[1].attributes.add(key="gen_ai.input.messages").value.string_value = json.dumps([
+            {"role": "system", "parts": [{"type": "text", "text": MARKER}]},
+            {"role": "user", "parts": [{"type": "text", "content": "Ask test@example.org"}]},
+        ])
+        copilot[1].attributes.add(key="gen_ai.output.messages").value.string_value = json.dumps([
+            {"role": "assistant", "parts": [{"type": "reasoning", "text": MARKER},
+                                           {"type": "text", "text": "Done"}]}])
+        claude[0].attributes.add(key="user_prompt").value.string_value = "Test me"
+        claude[1].attributes.add(key="response.model_output").value.string_value = "Bearer " + MARKER
+        self.assertEqual(self.request("/v1/traces", req.SerializeToString(), capture="redacted")[0], 200)
+        for trace in self.read():
+            root, model = self.read("/" + trace["trace_id"])
+            messages = json.loads(model["content"])
+            if trace["source"] == "copilot":
+                self.assertEqual([m["body"] for m in messages], ["Ask [redacted]", "Done"])
+            else:
+                self.assertEqual(json.loads(root["content"])[0]["body"], "Test me")
+                self.assertEqual(messages[0]["body"], "[redacted]")
+
+    def test_callback_capture_and_expiry(self):
+        for mode in ("metadata", "redacted"):
+            with Client(port=self.http, capture=mode) as client:
+                cb = TraceLocalCallback(client)
+                cb.on_chain_start({}, {}, run_id=1)
+                cb.on_chat_model_start({}, [[SystemMessage(MARKER), HumanMessage("hello")]],
+                                       run_id=2, parent_run_id=1)
+                cb.on_llm_end(LLMResult(generations=[[ChatGeneration(message=AIMessage("hi"))]]), run_id=2)
+                cb.on_tool_start({}, "ignored", inputs={"password": MARKER, "n": 42}, run_id=3, parent_run_id=1)
+                cb.on_tool_end(ToolMessage("answer " + self.key, tool_call_id="t"), run_id=3)
+                cb.on_chain_end({}, run_id=1)
+            self.assertEqual(client.dropped, 0)
+            path = "/" + self.read()[0]["trace_id"]
+            root, model, tool = self.read(path)
+            if mode == "metadata":
+                self.assertNotIn("content", model)
+                self.assertNotIn("content", tool)
+        self.assertEqual([m["body"] for m in json.loads(model["content"])], ["hello", "hi"])
+        args, result = json.loads(tool["content"])
+        self.assertEqual(args["body"], {"password": "[redacted]", "n": 42})
+        self.assertEqual(result["body"], "answer [redacted]")
+        self.assertAlmostEqual(model["expires"] - time.time(), 86400, delta=5)
+        for file in self.directory.iterdir():
+            self.assertNotIn(MARKER.encode(), file.read_bytes())
+            self.assertNotIn(self.key.encode(), file.read_bytes())
+        with sqlite3.connect(self.directory / "db") as db:
+            db.execute("UPDATE spans SET expires=unixepoch()-1 WHERE content IS NOT NULL")
+        db.close()
+        self.assertTrue(all("content" not in s for s in self.read(path)))
+
+    def test_transports_privacy_and_retry(self):
+        self.assertEqual(self.request("/api/v1/traces", key="")[0], 401)
+        self.assertEqual(self.request("/v1/traces", b"bad")[0], 400)
+        req = ExportTraceServiceRequest()
+        scope = req.resource_spans.add().scope_spans.add()
+        child = scope.spans.add(trace_id=b"a"*16, span_id=b"b"*8, parent_span_id=b"c"*8,
+                                name=MARKER, start_time_unix_nano=2000, end_time_unix_nano=3000)
+        child.status.message = MARKER
+        child.status.code = 2
+        child.events.add(name=MARKER)
+        child.attributes.add(key="gen_ai.prompt").value.string_value = MARKER
+        child.attributes.add(key="gen_ai.usage.input_tokens").value.int_value = 42
+        with grpc.insecure_channel(f"127.0.0.1:{self.grpc}") as channel:
+            stub = TraceServiceStub(channel)
+            with self.assertRaises(grpc.RpcError) as err:
+                stub.Export(req, timeout=3)
+            self.assertEqual(err.exception.code(), grpc.StatusCode.UNAUTHENTICATED)
+            stub.Export(req, metadata=(("x-tracelocal-key", self.key),), timeout=3)
+        self.assertEqual(self.read()[0]["count"], 1)
+        scope.spans.add(trace_id=b"a"*16, span_id=b"c"*8, name="agent",
+                        start_time_unix_nano=1000, end_time_unix_nano=4000)
+        self.assertEqual(self.request("/v1/traces", req.SerializeToString())[0], 200)
+        trace, = self.read()
+        self.assertEqual((trace["name"], trace["failed"], trace["tokens"], trace["count"]),
+                         ("agent", True, 42, 2))
+        self.assertEqual(self.read("/" + trace["trace_id"])[1]["name"], "operation")
+        for file in self.directory.iterdir():
+            self.assertNotIn(MARKER.encode(), file.read_bytes())
+
+    def test_python_nested_and_langchain(self):
+        with Client(names=["agent", "lookup"], port=self.http) as client:
+            @client.trace("agent", "AGENT")
+            async def run():
+                with client.span("lookup", "TOOL"):
+                    raise ValueError(MARKER)
+
+            with self.assertRaises(ValueError):
+                asyncio.run(run())
+            chain = RunnableLambda(str.upper) | RunnableLambda(str.lower)
+            chain.invoke(MARKER, config={"callbacks": [TraceLocalCallback(client)]})
+        self.assertEqual(client.dropped, 0)
+        runs = self.read()
+        self.assertEqual(sorted(t["count"] for t in runs), [2, 3])
+        for t in runs:
+            spans = self.read("/" + t["trace_id"])
+            root, = [s for s in spans if not s["parent"]]
+            self.assertTrue(all(s["parent"] == root["id"] for s in spans if s["parent"]))
+            self.assertEqual(t["failed"], t["name"] == "agent")
+
+
+if __name__ == "__main__":
+    unittest.main()
