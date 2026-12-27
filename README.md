@@ -80,6 +80,49 @@ Stop with `kill "$server_pid"`. The database persists across restarts.
 Use `--db /private/path/traces.sqlite` to override the default OS data
 directory. Metadata persists without expiration. TraceLocal does not encrypt SQLite.
 
+## Graph and sessions
+
+Open **Sessions → Create demo session** for an offline two-turn calculator
+example. This writes two synthetic traces to the local database, including
+fixed example messages subject to the same 24-hour expiry. It needs no
+provider credentials or external requests.
+
+The left panel selects a trace. The center panel shows the recorded span
+tree, not the agent's static workflow or inferred dependencies. Drag the
+canvas to pan, zoom or fit using the controls, and use +/− on a branch
+to expand or collapse it. Select a node to inspect its duration, token
+counts, retained fields and JSON. **Execution** shows the timing waterfall.
+When internal spans are hidden the graph connects a node to its closest
+visible ancestor; the inspector still shows the actual parent ID.
+
+New CLI launch commands set a random `tracelocal.session` OTLP resource
+attribute for that launch. For Python, pass the same opaque UUID for each
+turn of a conversation:
+
+```python
+from uuid import uuid4
+from tracelocal import Client
+
+with Client(session_id=uuid4()) as client:
+    for _ in range(2):
+        with client.span("research", "AGENT"):
+            with client.span("lookup", "TOOL"):
+                pass
+```
+
+Grouping accepts `tracelocal.session`, `gen_ai.conversation.id`, `session.id`
+or `session_id` on resources or spans. Use random 32-hex or UUID identifiers,
+not human-readable names. Resource IDs take precedence; the first grouped
+span associates its trace with the source and ID. Older traces without an ID
+stay in Explorer. Filtering and content capture are independent of grouping.
+
+**Sessions** lists the latest 100 groups and the latest 100 traces per
+selected group. Counts cover the whole group. **Session history** shows
+up to 200 unexpired content-bearing spans from those traces in chronological
+turns. Click a message's span link to open its graph. These authenticated
+reads use `/api/v1/sessions`, `/api/v1/sessions/{id}` and
+`/api/v1/sessions/{id}/history`. The demo uses `POST /api/v1/demo`.
+
 ## Inspecting conversations
 
 Metadata-only is the default. To try the inspector offline, run

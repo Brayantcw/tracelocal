@@ -85,6 +85,37 @@ class Integration(unittest.TestCase):
         for file in self.directory.iterdir():
             self.assertNotIn(MARKER.encode(), file.read_bytes())
 
+    def test_sessions(self):
+        sid = secrets.token_hex(16)
+        path = "/api/v1/sessions"
+        self.assertEqual(self.request(path, key="")[0], 401)
+        with Client(port=self.http, session_id=sid, capture="redacted") as client:
+            for n in range(2):
+                with client.span("agent", "AGENT") as turn:
+                    turn["user"] = f"Turn {n}"
+                    with client.span("lookup", "LLM") as llm:
+                        llm["input_tokens"] = 10
+        req = ExportTraceServiceRequest.FromString(samples("private"))
+        for resource in req.resource_spans:
+            resource.resource.attributes.add(key="session.id").value.string_value = sid
+        for _ in range(2):
+            self.assertEqual(self.request("/v1/traces", req.SerializeToString())[0], 200)
+        groups = json.loads(self.request(path)[1])
+        self.assertEqual({g["source"]: g["count"] for g in groups}, {"other": 2, "claude": 1, "copilot": 1})
+        session = path + "/other-" + sid
+        turns = json.loads(self.request(session)[1])
+        self.assertEqual(len(turns), 2)
+        self.assertEqual(sum(t["tokens"] for t in turns), 20)
+        self.assertGreater(turns[0]["start"], turns[1]["start"])
+        history = json.loads(self.request(session + "/history")[1])
+        self.assertEqual([json.loads(s["content"])[0]["body"] for s in history], ["Turn 1", "Turn 0"])
+        db = sqlite3.connect(self.directory / "db")
+        with db:
+            db.execute("UPDATE spans SET expires=0 WHERE expires IS NOT NULL")
+        db.close()
+        self.assertEqual(json.loads(self.request(session + "/history")[1]), [])
+        self.assertEqual(len(json.loads(self.request(session)[1])), 2)
+
     def test_redacted_cli(self):
         req = ExportTraceServiceRequest.FromString(samples("private"))
         copilot, claude = [r.scope_spans[0].spans for r in req.resource_spans]

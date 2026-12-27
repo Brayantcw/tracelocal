@@ -12,6 +12,7 @@ use tokio::sync::{mpsc, oneshot};
 
 #[derive(Default, FromRow, Serialize)]
 pub struct Span {
+    pub session_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
     pub expires: Option<i64>,
@@ -30,6 +31,7 @@ pub struct Span {
 
 #[derive(FromRow, Serialize)]
 pub struct Trace {
+    session_id: Option<String>,
     source: String,
     trace_id: String,
     name: String,
@@ -69,6 +71,11 @@ pub async fn open(path: &std::path::Path) -> sqlx::Result<SqlitePool> {
         .execute(&mut *tx)
         .await?;
     }
+    if version < 3 {
+        sqlx::raw_sql(include_str!("sessions.sql"))
+            .execute(&mut *tx)
+            .await?;
+    }
     sqlx::query(PURGE).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(db)
@@ -94,7 +101,7 @@ async fn commit(db: &SqlitePool, batch: &[Write]) -> sqlx::Result<()> {
     let mut tx = db.begin().await?;
     for job in batch {
         let mut query = sqlx::QueryBuilder::new(
-            "INSERT INTO spans (trace_id,id,parent,name,kind,start,end,failed,input,output,source,content,expires) ",
+            "INSERT INTO spans (trace_id,id,parent,name,kind,start,end,failed,input,output,source,content,expires,session_id) ",
         );
         query.push_values(&job.rows, |mut b, s| {
             b.push_bind(&s.trace_id)
@@ -109,7 +116,8 @@ async fn commit(db: &SqlitePool, batch: &[Write]) -> sqlx::Result<()> {
                 .push_bind(s.output)
                 .push_bind(&s.source)
                 .push_bind(&s.content)
-                .push_bind(s.expires);
+                .push_bind(s.expires)
+                .push_bind(&s.session_id);
         });
         query.push(" ON CONFLICT(trace_id,id) DO NOTHING");
         query.build().persistent(false).execute(&mut *tx).await?;
@@ -129,7 +137,8 @@ pub async fn writer(db: SqlitePool, mut jobs: mpsc::Receiver<Write>) {
 
 pub async fn recent(State(db): State<SqlitePool>) -> Result<Json<Vec<Trace>>, StatusCode> {
     sqlx::query_as(
-        "SELECT traces.*, COALESCE((SELECT source FROM trace_sources
+        "SELECT traces.*, (SELECT session_id FROM session_traces WHERE trace_id=traces.trace_id) AS session_id,
+        COALESCE((SELECT source FROM trace_sources
         WHERE trace_id=traces.trace_id ORDER BY received DESC, source LIMIT 1), 'other') AS source
         FROM traces ORDER BY start DESC LIMIT 100",
     )
@@ -161,10 +170,66 @@ pub async fn detail(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<Span>>, StatusCode> {
     sqlx::query_as(
-        "SELECT trace_id,id,parent,name,kind,start,end,failed,input,output,source,
+        "SELECT trace_id,id,parent,name,kind,start,end,failed,input,output,source,session_id,
         CASE WHEN expires>unixepoch() THEN content END AS content,
         CASE WHEN expires>unixepoch() THEN expires END AS expires
         FROM spans WHERE trace_id=? ORDER BY start, id LIMIT 2000",
+    )
+    .bind(id)
+    .fetch_all(&db)
+    .await
+    .map(Json)
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+#[derive(FromRow, Serialize)]
+pub struct Session {
+    session_id: String,
+    source: String,
+    start: i64,
+    end: i64,
+    count: i64,
+    tokens: i64,
+    failures: i64,
+}
+
+pub async fn sessions(State(db): State<SqlitePool>) -> Result<Json<Vec<Session>>, StatusCode> {
+    sqlx::query_as(
+        "SELECT session_id, source, min(start) AS start, max(end) AS end,
+        count(*) AS count, sum(tokens) AS tokens, sum(failed) AS failures
+        FROM session_traces JOIN traces USING(trace_id)
+        GROUP BY session_id, source ORDER BY end DESC, session_id LIMIT 100",
+    )
+    .fetch_all(&db)
+    .await
+    .map(Json)
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+pub async fn history(
+    State(db): State<SqlitePool>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<Span>>, StatusCode> {
+    sqlx::query_as(
+        "SELECT spans.* FROM spans JOIN
+        (SELECT trace_id FROM session_traces JOIN traces USING(trace_id)
+         WHERE session_id=? ORDER BY start DESC, trace_id LIMIT 100) USING(trace_id)
+        WHERE expires>unixepoch() ORDER BY spans.start DESC, spans.id LIMIT 200",
+    )
+    .bind(id)
+    .fetch_all(&db)
+    .await
+    .map(Json)
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+pub async fn turns(
+    State(db): State<SqlitePool>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<Trace>>, StatusCode> {
+    sqlx::query_as(
+        "SELECT traces.*, session_id, source FROM session_traces JOIN traces USING(trace_id)
+        WHERE session_id=? ORDER BY start DESC, trace_id LIMIT 100",
     )
     .bind(id)
     .fetch_all(&db)

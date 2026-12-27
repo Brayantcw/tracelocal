@@ -9,7 +9,7 @@ use opentelemetry_proto::tonic::{
         ExportTraceServiceRequest as Export, ExportTraceServiceResponse as Ack,
         trace_service_server::TraceService,
     },
-    common::v1::any_value::Value,
+    common::v1::{KeyValue, any_value::Value},
 };
 use prost::Message;
 use std::{collections::HashSet, sync::Arc};
@@ -21,6 +21,26 @@ pub struct Collector {
     pub key: Arc<str>,
     pub names: Arc<HashSet<String>>,
     pub sender: mpsc::Sender<Write>,
+}
+
+fn session(attrs: &[KeyValue]) -> Option<String> {
+    for field in [
+        "tracelocal.session",
+        "gen_ai.conversation.id",
+        "session.id",
+        "session_id",
+    ] {
+        if let Some(a) = attrs.iter().find(|a| a.key == field)
+            && let Some(Value::StringValue(v)) = a.value.as_ref().and_then(|v| v.value.as_ref())
+            && matches!(v.len(), 32 | 36)
+        {
+            let id = v.replace('-', "");
+            if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) && id != "0".repeat(32) {
+                return Some(id.to_ascii_lowercase());
+            }
+        }
+    }
+    None
 }
 
 fn claude_operation(name: &str) -> Option<(&'static str, &'static str)> {
@@ -39,6 +59,10 @@ impl Collector {
     fn sanitize(&self, request: Export, capture: bool) -> Result<Vec<Span>, Status> {
         let mut rows = Vec::new();
         for resource in request.resource_spans {
+            let group = resource
+                .resource
+                .as_ref()
+                .and_then(|r| session(&r.attributes));
             let service = resource.resource.as_ref().and_then(|r| {
                 r.attributes.iter().find_map(|a| {
                     if a.key == "service.name"
@@ -81,6 +105,10 @@ impl Collector {
                         "other"
                     };
                     let mut row = Span {
+                        session_id: group
+                            .clone()
+                            .or_else(|| session(&s.attributes))
+                            .map(|id| format!("{source}-{id}")),
                         source: source.into(),
                         trace_id: hex::encode(&s.trace_id),
                         id: hex::encode(&s.span_id),
@@ -180,6 +208,11 @@ impl Collector {
 
     async fn submit(&self, request: Export, capture: bool) -> Result<Ack, Status> {
         let rows = self.sanitize(request, capture)?;
+        self.save(rows).await?;
+        Ok(Ack::default())
+    }
+
+    async fn save(&self, rows: Vec<Span>) -> Result<(), Status> {
         if !rows.is_empty() {
             let (done, result) = oneshot::channel();
             self.sender
@@ -189,8 +222,89 @@ impl Collector {
                 return Err(Status::unavailable("write failed"));
             }
         }
-        Ok(Ack::default())
+        Ok(())
     }
+}
+
+pub async fn demo(State(c): State<Collector>) -> Result<axum::Json<String>, StatusCode> {
+    let id = || hex::encode(rand::random::<[u8; 8]>());
+    let session = format!("other-{}{}", id(), id());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_micros() as i64;
+    let mut rows = Vec::new();
+    for (offset, question, left, right) in [
+        (2_000_000, "What is 17 times 23?", 17, 23),
+        (500_000, "Double that result.", 391, 2),
+    ] {
+        let root = id();
+        let child = id();
+        let trace = format!("{}{}", id(), id());
+        let base = now - offset;
+        let result = left * right;
+        let entries = [
+            (
+                "Demo calculator",
+                "agent",
+                root.clone(),
+                String::new(),
+                0,
+                400,
+                serde_json::json!([{"role":"user","body":question}]),
+            ),
+            (
+                "Multiply",
+                "tool",
+                id(),
+                root.clone(),
+                20,
+                130,
+                serde_json::json!([{"role":"arguments","body":{"left":left,"right":right}},{"role":"result","body":result}]),
+            ),
+            (
+                "Review answer",
+                "agent",
+                child.clone(),
+                root,
+                150,
+                380,
+                serde_json::json!([]),
+            ),
+            (
+                "Format answer",
+                "llm",
+                id(),
+                child,
+                170,
+                360,
+                serde_json::json!([{"role":"assistant","body":format!("The answer is {result}.")}]),
+            ),
+        ];
+        for (name, kind, span_id, parent, start, end, body) in entries {
+            let content = (body[0].is_object()).then(|| body.to_string());
+            rows.push(Span {
+                session_id: Some(session.clone()),
+                source: "other".into(),
+                trace_id: trace.clone(),
+                id: span_id,
+                parent,
+                name: name.into(),
+                kind: kind.into(),
+                start: base + start * 1000,
+                end: base + end * 1000,
+                input: if kind == "llm" { 25 } else { 0 },
+                output: if kind == "llm" { 6 } else { 0 },
+                expires: content.as_ref().map(|_| now / 1_000_000 + 86400),
+                content,
+                ..Default::default()
+            });
+        }
+    }
+    c.save(rows)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(axum::Json(session))
 }
 
 #[tonic::async_trait]

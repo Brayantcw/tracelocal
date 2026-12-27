@@ -2,8 +2,14 @@
   "name": "tracelocal-ui",
   "private": true,
   "type": "module",
-  "scripts": { "build": "tsc --noEmit && vite build" },
-  "dependencies": { "react": "^19.2.0", "react-dom": "^19.2.0" },
+  "scripts": {
+    "build": "tsc --noEmit && vite build"
+  },
+  "dependencies": {
+    "@xyflow/react": "^12.12.1",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
   "devDependencies": {
     "@types/react": "^19",
     "@types/react-dom": "^19",

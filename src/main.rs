@@ -97,8 +97,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let http_key = key.clone();
     let app = Router::new()
         .route("/v1/traces", post(ingest::http))
+        .route("/api/v1/demo", post(ingest::demo))
         .with_state(collector.clone())
         .route("/api/v1/traces", get(storage::recent))
+        .route("/api/v1/sessions", get(storage::sessions))
+        .route("/api/v1/sessions/{id}", get(storage::turns))
+        .route("/api/v1/sessions/{id}/history", get(storage::history))
         .route("/api/v1/integrations", get(storage::integrations))
         .route("/api/v1/traces/{id}", get(storage::detail))
         .with_state(db)

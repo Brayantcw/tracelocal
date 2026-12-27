@@ -47,7 +47,8 @@ def capture(output, executable):
             replay.get_by_text("Automatic sign-in failed", exact=False).wait_for(timeout=5000)
             replay.close()
             page.screenshot(path=output / "empty.png")
-            with Client(port=int(url.split(":")[-1]), names=names, capture="redacted") as client:
+            with Client(port=int(url.split(":")[-1]), names=names, capture="redacted",
+                        session_id=secrets.token_hex(16)) as client:
                 for i in range(6):
                     try:
                         with client.span("research" if i % 2 else "review", "AGENT") as agent:
@@ -59,20 +60,48 @@ def capture(output, executable):
                                 page.wait_for_timeout(20 + i * 5)
                                 if i == 3:
                                     raise ValueError("synthetic failure")
-                            with client.span("summarize", "LLM") as usage:
-                                page.wait_for_timeout(60 + i * 8)
-                                usage.update(input_tokens=120 + i, output_tokens=30)
+                            with client.span("review", "AGENT"):
+                                with client.span("summarize", "LLM") as usage:
+                                    page.wait_for_timeout(60 + i * 8)
+                                    usage.update(input_tokens=120 + i, output_tokens=30)
                     except ValueError:
                         pass
             assert not client.dropped
             page.locator("article").get_by_text("summarize", exact=False).first.wait_for()
+            page.locator(".step").filter(has_text="summarize").click()
+            page.locator(".inspector strong").get_by_text("summarize").wait_for()
+            page.get_by_label("Collapse review").click()
+            assert page.locator(".step").count() == 3
+            page.get_by_label("Expand review").click()
+            page.locator(".step").filter(has_text="lookup").click()
             for name, width, height in [("desktop", 1360, 820), ("mobile", 390, 844)]:
                 page.set_viewport_size({"width": width, "height": height})
-                page.screenshot(path=output / f"{name}.png", full_page=True)
+                if name == "mobile":
+                    page.locator(".graph").scroll_into_view_if_needed()
+                    page.get_by_title("fit view").click()
+                    page.wait_for_timeout(350)
+                page.screenshot(path=output / f"{name}.png")
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             page.set_viewport_size({"width": 1360, "height": 820})
+            page.get_by_text("Sessions", exact=True).click()
+            page.get_by_text("6 traces", exact=True).wait_for()
+            page.get_by_text("Session history", exact=True).click()
+            page.locator(".entry.user").nth(5).wait_for()
+            page.screenshot(path=output / "history.png")
+            page.locator(".entry.arguments button").first.click()
+            page.locator(".inspector strong").get_by_text("lookup").wait_for()
+            page.screenshot(path=output / "sessions.png")
+            page.get_by_text("Create demo session").click()
+            page.get_by_text("2 traces", exact=True).wait_for()
+            page.locator(".step").filter(has_text="Multiply").click()
+            page.locator(".inspector").get_by_text("782", exact=True).wait_for()
+            page.screenshot(path=output / "demo.png")
+            page.get_by_label("Session", exact=True).select_option(index=1)
+            page.get_by_text("6 traces", exact=True).wait_for()
+            page.get_by_text("Explorer", exact=True).click()
+            page.get_by_label("Filter traces").fill("research")
             page.get_by_text("Conversation", exact=True).click()
-            page.get_by_text("17 × 23 = 391.").wait_for()
+            page.locator("article").get_by_text("17 × 23 = 391.").wait_for()
             assert "[redacted]" in page.locator(".arguments").inner_text()
             for width in (1360, 390):
                 page.set_viewport_size({"width": width, "height": 1500 if width == 390 else 980})
@@ -80,11 +109,12 @@ def capture(output, executable):
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             page.set_viewport_size({"width": 1360, "height": 820})
             page.get_by_text("JSON", exact=True).click()
-            assert "example-secret" not in page.locator(".json").inner_text()
+            assert "example-secret" not in page.locator("article .json").inner_text()
             page.get_by_text("Execution", exact=True).click()
-            assert page.locator(".metrics dd").all_text_contents()[0:2] == ["6", "1"]
-            assert page.locator(".metrics dd").last.inner_text() == "762"
+            assert page.locator(".metrics dd").all_text_contents()[0:2] == ["8", "1"]
+            assert page.locator(".metrics dd").last.inner_text() == "824"
             page.get_by_label("Failed only").check()
+            page.get_by_text("Execution", exact=True).click()
             page.locator(".row").filter(has_text="lookup").click()
             page.locator(".inspector").get_by_text("lookup", exact=True).wait_for()
             assert page.locator("aside button").count() == 1

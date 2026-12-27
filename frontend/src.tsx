@@ -1,12 +1,14 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { Graph } from "./Graph";
 import "./style.css";
 import { Integrations, sources, type Source } from "./Integrations";
 
 type Run = { trace_id: string; name: string; start: number; end: number; failed: boolean };
-type Trace = Run & { count: number; tokens: number; source: Source | "other" };
+type Trace = Run & { count: number; tokens: number; source: Source | "other"; session_id?: string };
+type Session = Pick<Trace, "start" | "end" | "count" | "tokens" | "source"> & {session_id: string; failures: number};
 type Entry = {role: "user" | "assistant" | "arguments" | "result"; body: unknown};
-type Span = Run & { parent: string; id: string; kind: string; input: number; output: number; content?: Entry[]; expires?: number };
+export type Span = Run & { parent: string; id: string; kind: string; input: number; output: number; content?: Entry[]; expires?: number };
 const ms = (r: Run) => `${((r.end - r.start) / 1000).toFixed(2)} ms`;
 
 function tree(spans: Span[]) {
@@ -47,7 +49,15 @@ function Overview({ traces }: { traces: Trace[] }) {
   </section>;
 }
 
-function Conversation({ spans, inspect }: { spans: Span[]; inspect: (id: string) => void }) {
+function Conversation({ spans, inspect, turns }: { spans: Span[]; inspect: (id: string, trace: string) => void; turns?: Trace[] }) {
+  if (turns) {
+    const retained = [...turns].reverse().filter(t => spans.some(s => s.trace_id === t.trace_id));
+    if (retained.length) return <>{retained.map(t => <section key={t.trace_id} className="turn">
+      <h3>{t.name} · {t.trace_id.slice(0, 8)} {t.failed && <span className="error">· Failed</span>}</h3>
+      <small>{new Date(t.start / 1000).toLocaleString()} · {ms(t)} · {t.tokens.toLocaleString()} reported tokens</small>
+      <Conversation spans={spans.filter(s => s.trace_id === t.trace_id)} inspect={inspect} />
+    </section>)}</>;
+  }
   const entries = spans.flatMap(span => (span.content ?? []).map(entry => ({
     ...entry, span, time: ["user", "arguments"].includes(entry.role) ? span.start : span.end
   }))).sort((a,b) => a.time - b.time);
@@ -58,8 +68,8 @@ function Conversation({ spans, inspect }: { spans: Span[]; inspect: (id: string)
     {entries.map(({span, role, body}, i) => {
       const tool = role === "arguments" || role === "result";
       const value = typeof body === "string" ? body : JSON.stringify(body, null, 2);
-      return <section className={`entry ${role}`} key={span.id + i}>
-        <button onClick={() => inspect(span.id)} title="Inspect span">{span.name} · {span.id.slice(0, 6)} ↗</button>
+      return <section className={`entry ${role}`} key={span.trace_id + span.id + i}>
+        <button onClick={() => inspect(span.id, span.trace_id)} title="Inspect span">{span.name} · {span.id.slice(0, 6)} ↗</button>
         {tool ? <details open><summary>Tool {role}</summary><pre>{value}</pre></details>
           : <><strong>{role === "user" ? "User" : "Assistant"}</strong><div>{value}</div></>}
       </section>;
@@ -67,28 +77,29 @@ function Conversation({ spans, inspect }: { spans: Span[]; inspect: (id: string)
   </>;
 }
 
-function Waterfall({ trace, spans }: { trace: Trace; spans: Span[] }) {
-  const [active, setActive] = useState("");
-  const [tab, setTab] = useState("Execution");
+function Debugger({ trace, spans, initial }: { trace: Trace; spans: Span[]; initial: string }) {
+  const [active, setActive] = useState(initial);
+  const [tab, setTab] = useState("Graph");
   const [all, setAll] = useState(false);
   const full = tree(spans);
   const simple = full.filter(([s]) => s.failed || s.content || !s.parent || (s.kind && s.kind !== "other"));
   const ordered = all || !simple.length ? full : simple;
   const focus = ordered.find(([s]) => s.id === active)?.[0] ?? ordered[0]?.[0];
   const percent = (t: number) => `${100 * t / Math.max(1, trace.end - trace.start)}%`;
-  return <article>
+  return <><article>
     <small>EXECUTION · {trace.trace_id}</small>
     <h2>{trace.name} <em>{ms(trace)}</em></h2>
     <p>{trace.count} spans · {trace.tokens.toLocaleString()} reported tokens</p>
     {trace.count > 2000 && <p>Showing the first 2,000 spans.</p>}
     <div className="tabs">
-      {["Execution", "Conversation", "JSON"].map(name =>
+      {["Graph", "Execution", "Conversation", "JSON"].map(name =>
         <button key={name} aria-pressed={tab === name} onClick={() => setTab(name)}>{name}</button>)}
     </div>
-    {tab === "Conversation" ? <Conversation spans={spans} inspect={id => {setActive(id); setTab("Execution");}} />
+    {tab === "Conversation" ? <Conversation spans={spans} inspect={id => {setActive(id); setTab("Graph");}} />
       : tab === "JSON" ? <details open><summary>Trace and retained spans</summary><pre className="json">{JSON.stringify({trace, spans}, null, 2)}</pre></details>
       : <>
     {simple.length > 0 && simple.length < full.length && <label><input type="checkbox" checked={all} onChange={e => setAll(e.target.checked)} /> Show {full.length - simple.length} internal spans</label>}
+    {tab === "Graph" ? (ordered.length > 0 && <Graph key={String(all)} ordered={ordered} active={focus.id} inspect={setActive} />) : <>
     <div className="labels"><span>Operation</span><span>Timeline</span><span>Duration</span></div>
     {ordered.map(([s, depth]) =>
       <button className="row" key={s.id} onClick={() => setActive(s.id)} aria-pressed={focus === s}>
@@ -99,19 +110,28 @@ function Waterfall({ trace, spans }: { trace: Trace; spans: Span[] }) {
         <span className="track"><i style={{left: percent(s.start - trace.start), width: percent(s.end - s.start), background: s.failed ? "#cc4450" : undefined}} /></span>
         <code>{ms(s)}</code>
       </button>)}
-    {focus && <section className="inspector">
-      <small>SPAN DETAILS</small>
-      <strong>{focus.name}</strong> · {focus.kind || "other"} · {focus.failed ? "Failed" : "No error reported"}
+    </>}
+    </>}
+  </article>
+    {focus && <aside className="inspector">
+      <small>SPAN INSPECTOR</small>
+      <strong>{focus.name}</strong>
+      <p className={focus.failed ? "error" : ""}>{focus.kind || "other"} · {focus.failed ? "Failed" : "No error reported"}</p>
       <dl>
         <div><dt>Span ID</dt><dd><code>{focus.id}</code></dd></div>
         <div><dt>Parent</dt><dd><code>{focus.parent || "Root"}</code></dd></div>
         <div><dt>Start offset</dt><dd>{((focus.start - trace.start) / 1000).toFixed(2)} ms</dd></div>
         <div><dt>Duration</dt><dd>{ms(focus)}</dd></div>
+        <div><dt>Input tokens</dt><dd>{focus.input.toLocaleString()}</dd></div>
+        <div><dt>Output tokens</dt><dd>{focus.output.toLocaleString()}</dd></div>
       </dl>
+      {focus.content?.map((entry, i) => <details key={focus.id+i} open>
+        <summary>{entry.role}</summary>
+        <pre>{typeof entry.body === "string" ? entry.body : JSON.stringify(entry.body, null, 2)}</pre>
+      </details>)}
       <details><summary>Span JSON</summary><pre className="json">{JSON.stringify(focus, null, 2)}</pre></details>
-    </section>}
-    </>}
-  </article>;
+    </aside>}
+  </>;
 }
 
 const launchCode = new URLSearchParams(location.hash.slice(1)).get("launch");
@@ -127,12 +147,19 @@ function App() {
   const [spans, setSpans] = useState<Span[]>([]);
   const [filter, setFilter] = useState("");
   const [failedOnly, setFailedOnly] = useState(false);
-  const [setup, setSetup] = useState(false);
+  const [page, setPage] = useState("Explorer");
+  const [groups, setGroups] = useState<Session[]>([]);
+  const [session, setSession] = useState("");
+  const [chat, setChat] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [initial, setInitial] = useState("");
+  const sessions = page === "Sessions";
+  const group = groups.find(g => g.session_id === session) ?? groups[0];
   const [activity, setActivity] = useState([]);
   const [source, setSource] = useState("");
-  const matches = (t: Trace) => (!failedOnly || t.failed) &&
+  const matches = (t: Trace) => (sessions || ((!failedOnly || t.failed) &&
     (!source || t.source === source) &&
-    `${t.name} ${t.trace_id}`.toLowerCase().includes(filter.trim().toLowerCase());
+    `${t.name} ${t.trace_id}`.toLowerCase().includes(filter.trim().toLowerCase())));
   const visible = traces.filter(matches);
   const current = visible.find(t => t.trace_id === selected) ?? visible[0];
   useEffect(() => {
@@ -176,16 +203,19 @@ function App() {
     }
     async function refresh() {
       try {
-        if (setup) {
+        if (page === "Integrations") {
           const stats = await read("integrations");
           if (!signal.aborted) setActivity(stats);
         } else {
-          const runs: Trace[] = await read("traces");
+          const list: Session[] = sessions ? await read("sessions") : [];
+          const sid = list.find(g => g.session_id === session)?.session_id ?? list[0]?.session_id;
+          const runs: Trace[] = sessions ? (sid ? await read("sessions/" + sid) : []) : await read("traces");
           const results = runs.filter(matches);
           const id = results.find(t => t.trace_id === selected)?.trace_id ?? results[0]?.trace_id;
-          const detail = id ? await read("traces/" + id) : [];
+          const detail = sessions && chat && sid ? await read(`sessions/${sid}/history`) : id ? await read("traces/" + id) : [];
           for (const span of detail) if (span.content) span.content = JSON.parse(span.content);
           if (!signal.aborted) {
+            setGroups(list);
             setTraces(runs);
             setSpans(detail);
           }
@@ -198,12 +228,34 @@ function App() {
     }
     refresh();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [key, selected, failedOnly, filter, setup, source]);
+  }, [key, selected, failedOnly, filter, page, source, session, chat]);
+  function openTrace(id: string, span = "") {
+    setChat(false);
+    setInitial(span);
+    select(id);
+    if (chat || current?.trace_id !== id) setSpans([]);
+  }
+  async function createDemo() {
+    setCreating(true);
+    try {
+      const result = await fetch("/api/v1/demo", {method: "POST", headers: {"x-tracelocal-key":key}});
+      if (!result.ok) throw Error();
+      setSession(await result.json());
+      openTrace("");
+    } catch {
+      setError("Could not create the demo session.");
+    } finally {
+      setCreating(false);
+    }
+  }
   return <>
     <header><b>TraceLocal</b>
       {key && <nav>
-        <button aria-pressed={!setup} onClick={() => setSetup(false)}>Explorer</button>
-        <button aria-pressed={setup} onClick={() => setSetup(true)}>Integrations</button>
+        {["Explorer", "Sessions", "Integrations"].map(name =>
+          <button key={name} aria-pressed={page === name} onClick={() => {
+            if (page === name) return;
+            setPage(name); setTraces([]); setGroups([]); setSpans([]); openTrace("");
+          }}>{name}</button>)}
       </nav>}
       <span>Localhost · Metadata by default</span></header>
     {error && <p role="alert" className="error">{error}</p>}
@@ -215,25 +267,48 @@ function App() {
       <p>Use the tab opened by TraceLocal.command for automatic sign-in. To connect manually, enter your local key from Integrations or TRACELOCAL_KEY.</p>
       <input type="password" name="key" aria-label="Local key" required autoComplete="off" />
       <button>Connect</button>
-    </form> : setup ? <Integrations activity={activity} localKey={key} /> : <main>
-      <Overview traces={traces} />
+    </form> : page === "Integrations" ? <Integrations activity={activity} localKey={key} /> : <main className="workspace">
+      {sessions ? <section>
+        <div className="heading"><h1>Sessions</h1><small>Latest 100 sessions · Grouped by source and session ID</small>
+          <button className="demo" disabled={creating} onClick={createDemo}>Create demo session</button>
+        </div>
+        {group && <div className="session-bar">
+          <select aria-label="Session" value={group.session_id} onChange={e => {
+            setSession(e.target.value); setTraces([]); setSpans([]); openTrace("");
+          }}>
+            {groups.map(g => <option key={g.session_id} value={g.session_id}>
+              {g.source === "other" ? "SDK / OTLP" : sources[g.source]} · {g.session_id.split("-")[1].slice(0,8)} · {new Date(g.start/1000).toLocaleString()}
+            </option>)}
+          </select>
+          <strong>{group.count} traces</strong>
+          <span>{group.tokens.toLocaleString()} reported tokens</span>
+          <span>{group.failures} failed</span>
+          <button aria-pressed={chat} onClick={() => {setChat(!chat); setSpans([]);}}>Session history</button>
+        </div>}
+      </section> : <Overview traces={traces} />}
       <aside>
-        <h2>Recent traces</h2>
-        <input type="search" placeholder="Filter latest 100 by name or ID" aria-label="Filter traces" value={filter} onChange={e => setFilter(e.target.value)} />
+        <h2>{sessions ? "Session traces" : "Recent traces"}</h2>
+        {sessions ? <small>Latest 100 · Newest first</small> : <>
+        <input type="search" placeholder="Search by name or ID" aria-label="Filter traces" value={filter} onChange={e => setFilter(e.target.value)} />
         <select aria-label="Source" value={source} onChange={e => setSource(e.target.value)}>
           <option value="">All sources</option>
           {Object.entries(sources).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
           <option value="other">Other / SDK</option>
         </select>
         <label><input type="checkbox" checked={failedOnly} onChange={e => setFailedOnly(e.target.checked)} /> Failed only</label>
+        </>}
         {visible.map(t =>
-          <button key={t.trace_id} aria-pressed={current === t} onClick={() => select(t.trace_id)}>
+          <button key={t.trace_id} aria-pressed={!chat && current === t} onClick={() => openTrace(t.trace_id)}>
             <strong>{t.name}</strong><em>{ms(t)}</em>
             {t.source !== "other" && <small>{sources[t.source]}</small>}
             <small className={t.failed ? "error" : ""}>{t.failed ? "Failed" : "No errors"} · {new Date(t.start / 1000).toLocaleString()}</small>
           </button>)}
       </aside>
-      {current ? <Waterfall key={current.trace_id} trace={current} spans={spans.filter(s => s.trace_id === current.trace_id)} />
+      {sessions && chat ? <article className="history"><h2>Session history</h2>
+        <small>Latest 200 retained spans across the latest 100 traces · Select a span to open its graph</small>
+        <Conversation turns={traces} spans={spans} inspect={(span, trace) => openTrace(trace, span)} />
+      </article> : current ? <Debugger key={current.trace_id} initial={initial} trace={current} spans={spans.filter(s => s.trace_id === current.trace_id)} />
+        : sessions ? <article className="history"><h2>No session traces yet</h2><p>Start a new CLI session from Integrations or pass a UUID as session_id to the Python client. Ungrouped traces stay in Explorer.</p></article>
         : traces.length ? <article><h2>No matching traces</h2><p>Clear the search or change the failure filter.</p></article>
         : <article><h2>Waiting for traces</h2><p>Run the Python example or send OTLP to this server. Refreshes every two seconds.</p></article>}
     </main>}

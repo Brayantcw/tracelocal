@@ -70,6 +70,42 @@ code { text-align: right }
 .error { color: #b62439 }
 [role=alert] { text-align: center }
 @media (max-width: 850px) { main { grid-template-columns: 1fr } aside { max-height: 34vh } }
+.workspace { width: 96%; max-width: 1850px; grid-template-columns: 275px minmax(0, 1fr) 290px; gap: 16px }
+.workspace article, .workspace aside { padding: 18px }
+.workspace .history { grid-column: 2 / -1 }
+.demo { background: #116c65; color: white; width: auto; padding: 10px 16px; margin: 0; font-weight: 600; font-size: 14px }
+.demo:disabled { opacity: .6 }
+.turn { border-top: 1px solid #dce4ed; padding: 12px 0 }
+.turn h3 { margin: 0 }
+.workspace .inspector { margin: 0; background: white; max-height: 75vh }
+.inspector dl { grid-template-columns: 1fr 1fr; gap: 18px 10px }
+.inspector code { font-size: 12px }
+.inspector pre:not(.json) { white-space: pre-wrap; font: 14px/1.5 system-ui; background: #f4f7fa; padding: 10px; border-radius: 8px }
+.session-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 20px; padding: 14px 16px; background: white; border: 1px solid #dce4ed; border-radius: 12px; margin-top: 14px }
+.session-bar select, .session-bar button { margin: 0; width: auto; max-width: 100% }
+.session-bar button { margin-left: auto; color: #116c65; font-weight: 600 }
+.graph { height: clamp(380px, 50vh, 680px); background: #f6f9fc; border: 1px solid #dce4ed; border-radius: 12px; overflow: hidden; margin-top: 10px }
+.graph .step { --accent: #4a6aa2; border: 1px solid #bed0dd; border-top: 4px solid var(--accent); padding: 10px 13px; border-radius: 10px; text-align: left; color: #17263c; font: 15px system-ui; cursor: pointer }
+.graph .step.agent { --accent: #087d71 }
+.graph .step.tool { --accent: #8055bd }
+.graph .step.failed { --accent: #be3646 }
+.graph .step.current { outline: 2px solid var(--accent); box-shadow: 0 5px 12px #102b4a22 }
+.graph .step strong { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.graph .step small { margin: 3px 0; font-size: 12px }
+.graph .step small:first-of-type { color: var(--accent); font-size: 11px; text-transform: uppercase; letter-spacing: .8px; font-weight: bold }
+.graph .react-flow__handle { background: var(--accent) }
+.graph button { margin: 0 }
+.graph .fold { float: right; width: 23px; padding: 0; text-align: center; color: var(--accent) }
+@media (max-width: 1150px) {
+  .workspace { grid-template-columns: 245px minmax(0, 1fr) }
+  .workspace .inspector { grid-column: 2 }
+}
+@media (max-width: 850px) {
+  .workspace { grid-template-columns: minmax(0, 1fr); width: 94% }
+  .workspace .inspector, .workspace .history { grid-column: 1 }
+  .session-bar { gap: 10px }
+  .session-bar button { margin: 0 }
+}
 @media (max-width: 640px) {
   nav { order: 3; width: 100% }
   .integrations .heading { gap: 10px }

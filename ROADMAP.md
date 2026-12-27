@@ -1,6 +1,6 @@
 # TraceLocal: project status and roadmap
 
-Snapshot: 2026-12-27. Phase 1 of the agent debugger is implemented.
+Snapshot: 2026-12-27. Phase 2 graph, sessions and three-panel debugging are implemented.
 See [README.md](README.md) for build, launch, instrumentation and test commands.
 
 ## Purpose
@@ -23,6 +23,7 @@ inference local or disable a provider's own telemetry.
 | Instrumentation | Python decorators, context managers and LangChain callbacks usable with LangGraph | Preserve parent-child relationships without replacing the agent framework |
 | CLI setup | Copilot CLI and Claude Code launch commands, collector probe, last receipt time and distinct trace counts | Session-specific configuration without editing user settings |
 | Debugger phase 1 | Simplified execution tree, waterfall, span inspector, conversation, tool arguments/results and expandable JSON | Connect messages to their execution spans; show internal operations on demand |
+| Debugger phase 2 | React Flow graph, collapsible branches, linked inspector, grouped sessions, multi-turn history and offline demo | Follow a conversation across traces, then drill into a specific operation |
 
 The Explorer shows the latest 100 traces and up to 2,000 spans per trace.
 Summary metrics use that recent window, not all-time traffic. Provider
@@ -74,11 +75,11 @@ API server.
 1. **Polish and validate phase 1.** Verify live Claude Code and a real
    LangGraph workflow. Improve approved tool/model labels, message ordering,
    call/result correlation, parallel calls and duplicate usage handling.
-   Add a one-click synthetic demo, reopening a closed tab and explicit deletion.
-2. **Phase 2: agent visualization.** Interactive graphs (React Flow is a
-   candidate), clickable nodes, agent handoffs, concurrent branches, loops,
-   retries and critical paths. Group multi-turn traces into sessions and
-   projects, with environments, agent versions and trace comparison.
+   Add reopening a closed tab and explicit deletion.
+2. **Phase 2 follow-ups.** The graph represents recorded parent-child
+   relationships. Add explicit handoffs, loop and retry detection, critical
+   paths, session pagination and projects with environments, agent versions
+   and trace comparison. Validate session grouping with more live exporters.
 3. **Phase 3: LangGraph debugging.** Add a native adapter for message
    streams, node updates, task lifecycle, subgraphs, interrupts and checkpoints.
    Design state diffs and time travel with explicit privacy controls.

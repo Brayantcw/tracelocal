@@ -8,6 +8,7 @@ import queue
 import secrets
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
@@ -17,7 +18,8 @@ KINDS = ("AGENT", "CHAIN", "TOOL", "LLM", "RETRIEVER", "EMBEDDING")
 
 
 class Client:
-    def __init__(self, *, names=(), port=4318, capture="metadata"):
+    def __init__(self, *, names=(), port=4318, capture="metadata", session_id=None):
+        self.session_id = uuid.UUID(str(session_id)).hex if session_id is not None else None
         if capture not in ("metadata", "redacted"):
             raise ValueError("capture must be metadata or redacted")
         self.capture = capture
@@ -104,7 +106,10 @@ class Client:
     def _send(self):
         while (first := self._jobs.get()) is not None:
             request = ExportTraceServiceRequest()
-            spans = request.resource_spans.add().scope_spans.add().spans
+            resource = request.resource_spans.add()
+            if self.session_id:
+                resource.resource.attributes.add(key="tracelocal.session").value.string_value = self.session_id
+            spans = resource.scope_spans.add().spans
             spans.append(first)
             while len(spans) < (96 if self.capture == "redacted" else 512):
                 try:
