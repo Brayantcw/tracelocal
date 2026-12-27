@@ -10,7 +10,12 @@ fi
 url=http://127.0.0.1:4318
 export TRACELOCAL_KEY="${TRACELOCAL_KEY:-$(openssl rand -hex 24)}"
 export TRACELOCAL_LAUNCH_CODE="$(openssl rand -hex 32)"
-"$binary" --allow-names "research,lookup,summarize,Booking agent,Find table,Confirm table,Read request,Check availability,Reserve table,Write reply,Local Qwen,Await confirmation" --allow-fields "message,pending,result,reply" &
+options=(--allow-names "research,lookup,summarize,Booking agent,Find table,Confirm table,Read request,Check availability,Reserve table,Write reply,Local Qwen,Await confirmation"
+         --allow-fields "message,pending,result,reply")
+if [[ "${1:-}" == "--gateway" || "${1:-}" == "--gateway-demo" ]]; then
+    options+=(--gateway-port 4320 --allow-models "qwen2.5:0.5b,text-embedding-nomic-embed-text-v1.5")
+fi
+"$binary" "${options[@]}" &
 server=$!
 launch_code=$TRACELOCAL_LAUNCH_CODE
 demo_key=$TRACELOCAL_KEY
@@ -29,6 +34,8 @@ for attempt in {1..100}; do
         unset launch_code
         if [[ "${1:-}" == "--booking-demo" ]]; then
             TRACELOCAL_KEY="$demo_key" .venv/bin/python examples/booking.py --redacted || echo "Demo failed; check the booking prerequisites in README.md." >&2
+        elif [[ "${1:-}" == "--gateway-demo" ]]; then
+            TRACELOCAL_KEY="$demo_key" python3 examples/gateway.py --provider both || echo "Check your local provider servers and models." >&2
         fi
         unset demo_key
         wait "$server"

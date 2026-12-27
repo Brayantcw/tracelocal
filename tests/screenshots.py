@@ -3,6 +3,7 @@ import argparse
 import http.client
 import secrets
 import subprocess
+import sys
 import os
 import tempfile
 from pathlib import Path
@@ -12,15 +13,17 @@ from tracelocal import Client
 from cli_samples import samples
 
 
-def capture(output, executable):
+def capture(output, executable, gateway=False):
     output.mkdir(parents=True, exist_ok=True)
     os.environ["TRACELOCAL_KEY"] = secrets.token_hex(24)
     os.environ["TRACELOCAL_LAUNCH_CODE"] = secrets.token_hex(32)
     names = ["research", "lookup", "summarize", "review"]
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
+        options = ["--gateway-port", "0", "--allow-models",
+                   "qwen2.5:0.5b,text-embedding-nomic-embed-text-v1.5"] if gateway else []
         server = subprocess.Popen(
             [executable, "--db", str(Path(tmp) / "preview.sqlite"),
-             "--http-port", "0", "--grpc-port", "0", "--allow-names", ",".join(names)],
+             "--http-port", "0", "--grpc-port", "0", "--allow-names", ",".join(names), *options],
             stdout=subprocess.PIPE, text=True,
         )
         try:
@@ -160,6 +163,22 @@ def capture(output, executable):
             page.get_by_label("Source", exact=True).select_option("claude")
             page.locator("article").get_by_text("Model request", exact=False).first.wait_for()
             assert page.locator("aside button").count() == 1
+            page.get_by_text("Gateway", exact=True).click()
+            if gateway:
+                port = page.get_by_text("Listening on 127.0.0.1:", exact=False).inner_text().split(":")[-1]
+                subprocess.run([sys.executable, "examples/gateway.py", "--port", port, "--provider", "both"],
+                               check=True, timeout=200)
+                page.locator(".model").nth(1).wait_for()
+                for name, width, height in [("gateway", 1360, 1140), ("gateway-mobile", 390, 1850)]:
+                    page.set_viewport_size({"width": width, "height": height})
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                    page.screenshot(path=output / f"{name}.png")
+                page.set_viewport_size({"width": 1360, "height": 980})
+                page.get_by_text("Explore Ollama traces").click()
+                page.locator(".inspector").get_by_text("First text:", exact=False).wait_for()
+                page.screenshot(path=output / "gateway-trace.png")
+            else:
+                page.get_by_text("Gateway off", exact=True).wait_for()
             browser.close()
         finally:
             server.terminate()
@@ -170,5 +189,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
     parser.add_argument("--executable", default="target/release/tracelocal")
+    parser.add_argument("--gateway", action="store_true", help="Send synthetic requests to local Ollama and LM Studio")
     args = parser.parse_args()
-    capture(args.output, args.executable)
+    capture(args.output, args.executable, args.gateway)

@@ -80,6 +80,61 @@ Stop with `kill "$server_pid"`. The database persists across restarts.
 Use `--db /private/path/traces.sqlite` to override the default OS data
 directory. Metadata persists without expiration. TraceLocal does not encrypt SQLite.
 
+## Local AI gateway (optional)
+
+With the app stopped, run `./TraceLocal.command --gateway`. The plain
+launcher leaves the proxy off. Open **Gateway** for the base URLs, local
+key and per-model measurements. Configure an OpenAI-compatible client with
+one of these URLs and use the **TraceLocal key** as the client's API key:
+
+| Provider | Client base URL | Local upstream |
+| --- | --- | --- |
+| Ollama | `http://127.0.0.1:4320/ollama/v1` | `127.0.0.1:11434` |
+| LM Studio | `http://127.0.0.1:4320/lmstudio/v1` | `127.0.0.1:1234` |
+
+The gateway supports `GET /models` and `POST /chat/completions`,
+`/completions` and `/embeddings` relative to those URLs. No TraceLocal SDK
+is needed. The local key is accepted as `Authorization: Bearer ...` or
+`x-tracelocal-key`. Both grant access to TraceLocal, so use only trusted
+clients. Client credentials and other custom headers are not forwarded.
+The upstream must accept unauthenticated local requests. The proxy uses
+fixed loopback destinations, ignores system proxies and does not follow redirects.
+
+```sh
+# With local Qwen installed in Ollama:
+python3 examples/gateway.py
+# With text-embedding-nomic-embed-text-v1.5 available in LM Studio:
+python3 examples/gateway.py --provider lmstudio
+```
+
+The examples prompt for the key if `TRACELOCAL_KEY` is unset. Alternatively
+`./TraceLocal.command --gateway-demo` starts TraceLocal and calls both
+already-running providers with synthetic inputs. For custom ports use
+`--gateway-port 4320 --ollama-port 11434 --lmstudio-port 1234` on the
+binary. `--allow-models` takes comma-separated exact model names safe to
+store. Other requests still work but appear as **Unlisted model**.
+
+Only proxied inference requests create traces. This is request monitoring,
+not a way to infer agent steps or observe a provider's desktop conversations.
+The gateway processes bodies in memory but never stores prompts, generated
+text, vectors or error bodies, even when redacted SDK capture is enabled.
+Provider logs and any cloud routing by a provider are independent. Select
+local models and configure providers for offline use.
+
+Streaming SSE bytes are relayed as received. First text measures time to the
+first nonempty text delta, excluding role-only chunks. Output speed is
+reported output tokens divided by total request duration, including startup.
+For streaming usage, send `stream_options: {"include_usage": true}`.
+Input is capped at 8 MiB. Metrics parsing skips JSON responses over 2 MiB
+and SSE lines over 128 KiB without truncating delivery. Missing usage is
+not estimated. Metrics are queued after completion; saturation can drop
+telemetry without breaking inference. Authenticated `GET /api/v1/gateway`
+summarizes the last 1,000 requests, including failures, by provider and model.
+
+Run `python3 tests/gateway.py` with a debug build for the isolated loopback
+test, or add `--gateway` to the screenshot command to exercise both real
+providers with the release build.
+
 ## Local LangGraph booking agent
 
 This optional example uses a real `qwen2.5:0.5b` model (397 MB) on Ollama

@@ -1,15 +1,19 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Graph } from "./Graph";
+import { Gateway, providers, type GatewayData, type RequestMetrics } from "./Gateway";
 import { EventInspector, Timeline, filteredEvents, type EventSpan, type GraphEvent } from "./LangGraph";
 import "./style.css";
-import { Integrations, sources, type Source } from "./Integrations";
+import { Integrations, sources as assistants } from "./Integrations";
+
+const sources = { ...assistants, ...providers };
+type Source = keyof typeof sources;
 
 type Run = { trace_id: string; name: string; start: number; end: number; failed: boolean };
 type Trace = Run & { count: number; tokens: number; source: Source | "other"; session_id?: string };
 type Session = Pick<Trace, "start" | "end" | "count" | "tokens" | "source"> & {session_id: string; failures: number};
 type Entry = {role: "user" | "assistant" | "arguments" | "result"; body: unknown};
-export type Span = Run & { parent: string; id: string; kind: string; input: number; output: number; content?: Entry[]; expires?: number; graph?: GraphEvent };
+export type Span = Run & { parent: string; id: string; kind: string; input: number; output: number; content?: Entry[]; expires?: number; graph?: GraphEvent; gateway?: RequestMetrics };
 const ms = (r: Run) => `${((r.end - r.start) / 1000).toFixed(2)} ms`;
 
 function tree(spans: Span[]) {
@@ -96,7 +100,7 @@ function Debugger({ trace, spans, initial }: { trace: Trace; spans: Span[]; init
   return <><article>
     <small>EXECUTION · {trace.trace_id}</small>
     <h2>{trace.name} <em>{ms(trace)}</em></h2>
-    <p>{trace.count - events.length} spans{events.length > 0 && ` · ${events.length} graph events`} · {trace.tokens.toLocaleString()} reported tokens</p>
+    <p>{trace.count - events.length} {trace.count - events.length === 1 ? "span" : "spans"}{events.length > 0 && ` · ${events.length} graph events`} · {focus?.gateway && !focus.gateway.usage_reported ? "Usage not reported" : `${trace.tokens.toLocaleString()} reported tokens`}</p>
     {trace.count > 2000 && <p>Showing the first 2,000 spans.</p>}
     <div className="tabs">
       {["Graph", ...(events.length ? ["LangGraph"] : []), "Execution", "Conversation", "JSON"].map(name =>
@@ -125,14 +129,21 @@ function Debugger({ trace, spans, initial }: { trace: Trace; spans: Span[]; init
     {tab === "LangGraph" ? event && <EventInspector events={events} selected={event} /> : focus && <aside className="inspector">
       <small>SPAN INSPECTOR</small>
       <strong>{focus.name}</strong>
+      {focus.gateway && <section className="profile">
+        <strong>{focus.gateway.model}</strong>
+        <p>HTTP {focus.gateway.status} · {focus.gateway.stream ? "Streaming" : "JSON"}</p>
+        {focus.gateway.first_ms !== null && <p>First text: {focus.gateway.first_ms.toFixed(1)} ms</p>}
+        {!focus.gateway.usage_reported && <small>Usage not reported</small>}
+        <small>Gateway · metadata only</small>
+      </section>}
       <p className={focus.failed ? "error" : ""}>{focus.kind || "other"} · {focus.failed ? "Failed" : "No error reported"}</p>
       <dl>
         <div><dt>Span ID</dt><dd><code>{focus.id}</code></dd></div>
         <div><dt>Parent</dt><dd><code>{focus.parent || "Root"}</code></dd></div>
         <div><dt>Start offset</dt><dd>{((focus.start - trace.start) / 1000).toFixed(2)} ms</dd></div>
         <div><dt>Duration</dt><dd>{ms(focus)}</dd></div>
-        <div><dt>Input tokens</dt><dd>{focus.input.toLocaleString()}</dd></div>
-        <div><dt>Output tokens</dt><dd>{focus.output.toLocaleString()}</dd></div>
+        <div><dt>Input tokens</dt><dd>{focus.gateway && !focus.gateway.usage_reported ? "—" : focus.input.toLocaleString()}</dd></div>
+        <div><dt>Output tokens</dt><dd>{focus.gateway && !focus.gateway.usage_reported ? "—" : focus.output.toLocaleString()}</dd></div>
       </dl>
       {focus.content?.map((entry, i) => <details key={focus.id+i} open>
         <summary>{entry.role}</summary>
@@ -165,6 +176,7 @@ function App() {
   const sessions = page === "Sessions";
   const group = groups.find(g => g.session_id === session) ?? groups[0];
   const [activity, setActivity] = useState([]);
+  const [gateway, setGateway] = useState<GatewayData>();
   const [source, setSource] = useState("");
   const matches = (t: Trace) => (sessions || ((!failedOnly || t.failed) &&
     (!source || t.source === source) &&
@@ -205,6 +217,7 @@ function App() {
         setKey("");
         setTraces([]);
         setActivity([]);
+        setGateway(undefined);
         throw Error("The local key is invalid or the server restarted. Use the newly opened dashboard.");
       }
       if (!response.ok) throw Error("Cannot read traces.");
@@ -212,7 +225,10 @@ function App() {
     }
     async function refresh() {
       try {
-        if (page === "Integrations") {
+        if (page === "Gateway") {
+          const data = await read("gateway");
+          if (!signal.aborted) setGateway(data);
+        } else if (page === "Integrations") {
           const stats = await read("integrations");
           if (!signal.aborted) setActivity(stats);
         } else {
@@ -260,7 +276,7 @@ function App() {
   return <>
     <header><b>TraceLocal</b>
       {key && <nav>
-        {["Explorer", "Sessions", "Integrations"].map(name =>
+        {["Explorer", "Sessions", "Gateway", "Integrations"].map(name =>
           <button key={name} aria-pressed={page === name} onClick={() => {
             if (page === name) return;
             setPage(name); setTraces([]); setGroups([]); setSpans([]); openTrace("");
@@ -276,7 +292,9 @@ function App() {
       <p>Use the tab opened by TraceLocal.command for automatic sign-in. To connect manually, enter your local key from Integrations or TRACELOCAL_KEY.</p>
       <input type="password" name="key" aria-label="Local key" required autoComplete="off" />
       <button>Connect</button>
-    </form> : page === "Integrations" ? <Integrations activity={activity} localKey={key} /> : <main className="workspace">
+    </form> : page === "Gateway" ? gateway && <Gateway data={gateway} localKey={key} explore={provider => {
+      setSource(provider); setFailedOnly(false); setFilter(""); setPage("Explorer");
+    }} /> : page === "Integrations" ? <Integrations activity={activity} localKey={key} /> : <main className="workspace">
       {sessions ? <section>
         <div className="heading"><h1>Sessions</h1><small>Latest 100 sessions · Grouped by source and session ID</small>
           <button className="demo" disabled={creating} onClick={createDemo}>Create demo session</button>

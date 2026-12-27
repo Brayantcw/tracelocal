@@ -13,6 +13,8 @@ use tokio::sync::{mpsc, oneshot};
 #[derive(Default, FromRow, Serialize)]
 pub struct Span {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub gateway: Option<sqlx::types::Json<crate::gateway::Metrics>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub graph: Option<sqlx::types::Json<crate::graph::GraphEvent>>,
     pub session_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -83,6 +85,15 @@ pub async fn open(path: &std::path::Path) -> sqlx::Result<SqlitePool> {
             .execute(&mut *tx)
             .await?;
     }
+    if version < 5 {
+        sqlx::raw_sql(
+            "ALTER TABLE spans ADD COLUMN gateway TEXT;
+            CREATE INDEX gateway_recent ON spans(start DESC) WHERE gateway IS NOT NULL;
+            PRAGMA user_version=5;",
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
     sqlx::query(PURGE).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(db)
@@ -108,7 +119,7 @@ async fn commit(db: &SqlitePool, batch: &[Write]) -> sqlx::Result<()> {
     let mut tx = db.begin().await?;
     for job in batch {
         let mut query = sqlx::QueryBuilder::new(
-            "INSERT INTO spans (trace_id,id,parent,name,kind,start,end,failed,input,output,source,content,expires,session_id,graph) ",
+            "INSERT INTO spans (trace_id,id,parent,name,kind,start,end,failed,input,output,source,content,expires,session_id,graph,gateway) ",
         );
         query.push_values(&job.rows, |mut b, s| {
             b.push_bind(&s.trace_id)
@@ -125,7 +136,8 @@ async fn commit(db: &SqlitePool, batch: &[Write]) -> sqlx::Result<()> {
                 .push_bind(&s.content)
                 .push_bind(s.expires)
                 .push_bind(&s.session_id)
-                .push_bind(&s.graph);
+                .push_bind(&s.graph)
+                .push_bind(&s.gateway);
         });
         query.push(" ON CONFLICT(trace_id,id) DO NOTHING");
         query.build().persistent(false).execute(&mut *tx).await?;
@@ -178,7 +190,7 @@ pub async fn detail(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<Span>>, StatusCode> {
     sqlx::query_as(
-        "SELECT trace_id,id,parent,name,kind,start,end,failed,input,output,source,session_id,graph,
+        "SELECT trace_id,id,parent,name,kind,start,end,failed,input,output,source,session_id,graph,gateway,
         CASE WHEN expires>unixepoch() THEN content END AS content,
         CASE WHEN expires>unixepoch() THEN expires END AS expires
         FROM spans WHERE trace_id=? ORDER BY start, id LIMIT 2000",
@@ -188,6 +200,37 @@ pub async fn detail(
     .await
     .map(Json)
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+#[derive(FromRow, Serialize)]
+pub struct Model {
+    source: String,
+    model: String,
+    requests: i64,
+    failures: i64,
+    streams: i64,
+    usage_reports: i64,
+    input: i64,
+    output: i64,
+    latency_ms: f64,
+    first_ms: Option<f64>,
+    tokens_per_second: Option<f64>,
+}
+
+pub async fn gateway(
+    State(db): State<SqlitePool>,
+    axum::Extension(port): axum::Extension<Option<u16>>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let models = sqlx::query_as::<_, Model>("SELECT source, json_extract(gateway,'$.model') AS model,
+        count(*) AS requests, sum(failed) AS failures, sum(json_extract(gateway,'$.stream')) AS streams,
+        sum(json_extract(gateway,'$.usage_reported')) AS usage_reports,
+        sum(input) AS input, sum(output) AS output, avg(end-start)/1000.0 AS latency_ms,
+        avg(json_extract(gateway,'$.first_ms')) AS first_ms,
+        avg(CASE WHEN output>0 AND end>start AND failed=0 THEN output*1000000.0/(end-start) END) AS tokens_per_second
+        FROM (SELECT * FROM spans WHERE gateway IS NOT NULL ORDER BY start DESC LIMIT 1000)
+        GROUP BY source, model ORDER BY requests DESC, source, model")
+        .fetch_all(&db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(serde_json::json!({"port":port,"models":models})))
 }
 
 #[derive(FromRow, Serialize)]

@@ -62,7 +62,7 @@ export function Graph({ ordered, active, inspect }: {
           }}>{collapsed ? "+" : "−"}</button>}
         <small>{span.kind || "other"}{span.failed && " · failed"}</small>
         <strong title={span.name}>{span.name}</strong>
-        <small>{((span.end - span.start) / 1000).toFixed(1)} ms · {span.input + span.output} tokens</small>
+        <small>{((span.end - span.start) / 1000).toFixed(1)} ms{(!span.gateway || span.gateway.usage_reported) && ` · ${span.input + span.output} tokens`}</small>
       </> }
     };
   });

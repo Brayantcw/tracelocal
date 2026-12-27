@@ -1,6 +1,6 @@
 # TraceLocal: project status and roadmap
 
-Snapshot: 2026-12-27. Phase 3 metadata-only LangGraph debugging is implemented.
+Snapshot: 2026-12-27. Phase 4 local model gateway is implemented.
 See [README.md](README.md) for build, launch, instrumentation and test commands.
 
 ## Purpose
@@ -25,6 +25,7 @@ inference local or disable a provider's own telemetry.
 | Debugger phase 1 | Simplified execution tree, waterfall, span inspector, conversation, tool arguments/results and expandable JSON | Connect messages to their execution spans; show internal operations on demand |
 | Debugger phase 2 | React Flow graph, collapsible branches, linked inspector, grouped sessions, multi-turn history and offline demo | Follow a conversation across traces, then drill into a specific operation |
 | Debugger phase 3 | Native sync/async LangGraph v2 adapter, task and checkpoint timeline, state schema comparison, nested scopes, message chunk counts and interrupt/resume markers | Inspect graph execution without persisting checkpoint values or replaying tools |
+| Gateway phase 4 | Optional OpenAI-compatible loopback gateway, SSE forwarding, model metrics and Explorer links | Observe Ollama and LM Studio requests without a tracing SDK or stored bodies |
 
 The Explorer shows the latest 100 traces and up to 2,000 spans per trace.
 Summary metrics use that recent window, not all-time traffic. Provider
@@ -89,11 +90,13 @@ API server.
    add navigation between resumed traces and profile high-volume streams.
    Time travel would require a separate privacy and side-effect design;
    the collector does not hold runnable checkpoints.
-4. **Phase 4: local model gateway.** Optional loopback streaming proxy on
-   4320 for Ollama (11434) and LM Studio (1234) via OpenAI-compatible APIs.
-   Preserve streaming, measure first token and throughput, and avoid logging
-   bodies. Only calls routed through it are visible. A proxy sees content
-   in memory and cannot reconstruct an entire agent tree.
+4. **Phase 4 follow-ups.** Verified local Qwen streaming chat and LM Studio
+   Nomic embeddings, plus isolated streaming and error tests. Consider
+   provider health checks, optional upstream authentication and support
+   for additional endpoint formats. Only explicitly routed calls are visible.
+5. **Phase 5: analytics.** Extend gateway averages and Explorer summaries
+   with historical time ranges, latency percentiles, token breakdowns,
+   reliability trends and locally maintained price estimates.
 
 ## Longer-term ideas, not commitments
 

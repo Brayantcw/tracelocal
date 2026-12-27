@@ -1,4 +1,5 @@
 mod content;
+mod gateway;
 mod graph;
 mod ingest;
 mod storage;
@@ -37,6 +38,14 @@ struct Options {
     http_port: u16,
     #[arg(long, default_value_t = 4317)]
     grpc_port: u16,
+    #[arg(long)]
+    gateway_port: Option<u16>,
+    #[arg(long, default_value_t = 11434)]
+    ollama_port: u16,
+    #[arg(long, default_value_t = 1234)]
+    lmstudio_port: u16,
+    #[arg(long, value_delimiter = ',')]
+    allow_models: Vec<String>,
 }
 
 #[derive(RustEmbed)]
@@ -99,6 +108,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let session = hex::encode(rand::random::<[u8; 32]>());
     let http_session = session.clone();
     let http_key = key.clone();
+    let gateway = if let Some(port) = opts.gateway_port {
+        let listener = TcpListener::bind(("127.0.0.1", port)).await?;
+        let router = gateway::router(
+            &opts.allow_models,
+            opts.ollama_port,
+            opts.lmstudio_port,
+            collector.sender.clone(),
+            key.clone(),
+            session.clone(),
+        )?;
+        Some((listener, router))
+    } else {
+        None
+    };
+    let gateway_port = gateway
+        .as_ref()
+        .map(|(listener, _)| listener.local_addr().unwrap().port());
     let app = Router::new()
         .route("/v1/traces", post(ingest::http))
         .route("/api/v1/demo", post(ingest::demo))
@@ -108,6 +134,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/sessions/{id}", get(storage::turns))
         .route("/api/v1/sessions/{id}/history", get(storage::history))
         .route("/api/v1/integrations", get(storage::integrations))
+        .route("/api/v1/gateway", get(storage::gateway))
+        .layer(axum::Extension(gateway_port))
         .route("/api/v1/traces/{id}", get(storage::detail))
         .with_state(db)
         .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
@@ -164,6 +192,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         path.display()
     );
     tokio::select! {
+        result = async move {
+            if let Some((listener, router)) = gateway {
+                axum::serve(listener, router).await
+            } else {
+                std::future::pending().await
+            }
+        } => result?,
         result = axum::serve(http, app) => result?,
         result = tonic::transport::Server::builder().add_service(grpc).serve(([127,0,0,1], opts.grpc_port).into()) => result?,
         _ = tokio::signal::ctrl_c() => {}

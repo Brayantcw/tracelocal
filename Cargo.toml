@@ -5,6 +5,8 @@ edition = "2024"
 
 [dependencies]
 axum = "0.8"
+async-stream = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["stream"] }
 hex = "0.4"
 opentelemetry-proto = { version = "0.31", default-features = false, features = ["gen-tonic", "trace"] }
 prost = "0.14"

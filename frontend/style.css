@@ -73,6 +73,18 @@ code { text-align: right }
 .workspace { width: 96%; max-width: 1850px; grid-template-columns: 275px minmax(0, 1fr) 290px; gap: 16px }
 .workspace article, .workspace aside { padding: 18px }
 .workspace .history { grid-column: 2 / -1 }
+.gateway { grid-template-columns: minmax(0, 1fr); max-width: 1120px }
+.gateway button { width: auto; padding: 8px 12px; margin: 0; color: #116c65; font-size: 14px; font-weight: 600 }
+.gateway button:hover { border-color: #139987 }
+.gateway .actions { margin: 16px 0 }
+.gateway .actions button { color: white }
+.gateway .endpoint { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 14px; border-radius: 10px; background: #f4f7fa; margin: 8px 0 }
+.endpoint strong { min-width: 96px }
+.endpoint button { margin-left: auto }
+.endpoint code { text-align: left }
+.model { padding: 16px 0; border-top: 1px solid #e6ebef }
+.model .heading { gap: 10px }
+.model dd { font-weight: 600 }
 .demo { background: #116c65; color: white; width: auto; padding: 10px 16px; margin: 0; font-weight: 600; font-size: 14px }
 .demo:disabled { opacity: .6 }
 .event-summary, .changes div { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 12px 0; font-size: 14px }
@@ -119,6 +131,10 @@ code { text-align: right }
   .session-bar button { margin: 0 }
 }
 @media (max-width: 640px) {
+  .gateway .heading { gap: 8px }
+  .gateway .endpoint { padding: 10px }
+  .endpoint code { order: 3; font-size: 12px }
+  nav button { padding: 8px 6px; font-size: 13px }
   nav { order: 3; width: 100% }
   .integrations .heading { gap: 10px }
   .integrations pre { padding: 12px; font-size: 12px }
