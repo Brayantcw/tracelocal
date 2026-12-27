@@ -18,6 +18,7 @@ use tonic::{Request, Response, Status};
 
 #[derive(Clone)]
 pub struct Collector {
+    pub catalog: crate::projects::Catalog,
     pub models: Arc<HashSet<String>>,
     pub fields: Arc<HashSet<String>>,
     pub capture_enabled: bool,
@@ -61,6 +62,10 @@ impl Collector {
     fn sanitize(&self, request: Export, capture: bool) -> Result<Vec<Span>, Status> {
         let mut rows = Vec::new();
         for resource in request.resource_spans {
+            let release = resource
+                .resource
+                .as_ref()
+                .and_then(|r| self.catalog.resolve(&r.attributes));
             let group = resource
                 .resource
                 .as_ref()
@@ -107,6 +112,7 @@ impl Collector {
                         "other"
                     };
                     let mut row = Span {
+                        release: release.clone(),
                         session_id: group
                             .clone()
                             .or_else(|| session(&s.attributes))

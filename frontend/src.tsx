@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Graph } from "./Graph";
+import { Projects, Compare, ReleaseFilters, labelsQuery, tag, unfiltered, type Release, type Comparison } from "./Projects";
 import type { Policy } from "./Access";
 import { Analytics, type Report, type View } from "./Analytics";
 import { Gateway, providers, type GatewayData, type RequestMetrics } from "./Gateway";
@@ -12,7 +13,7 @@ const sources = { ...assistants, ...providers };
 type Source = keyof typeof sources;
 
 type Run = { trace_id: string; name: string; start: number; end: number; failed: boolean };
-type Trace = Run & { count: number; tokens: number; source: Source | "other"; session_id?: string };
+export type Trace = Run & Partial<Release> & { count: number; tokens: number; source: Source | "other"; session_id?: string };
 type Session = Pick<Trace, "start" | "end" | "count" | "tokens" | "source"> & {session_id: string; failures: number};
 type Entry = {role: "user" | "assistant" | "arguments" | "result"; body: unknown};
 export type Span = Run & { parent: string; id: string; kind: string; input: number; output: number; content?: Entry[]; expires?: number; graph?: GraphEvent; gateway?: RequestMetrics; model?: string };
@@ -189,7 +190,11 @@ function App() {
   const [activity, setActivity] = useState([]);
   const [gateway, setGateway] = useState<GatewayData>();
   const [report, setReport] = useState<Report>();
-  const [view, setView] = useState<View>({hours:24,source:"",failed:false});
+  const [view, setView] = useState<View>({hours:24,source:"",failed:false,labels:unfiltered});
+  const [catalog,setCatalog] = useState<Release[]>([]);
+  const [labels,setLabels] = useState(unfiltered);
+  const [baseline,pin] = useState<Trace>();
+  const [comparison,compare] = useState<Comparison>();
   const [interval, setIntervalView] = useState<{start:number; end:number; page:number}>();
   const [more, setMore] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -249,6 +254,7 @@ function App() {
         setActivity([]);
         setGateway(undefined);
         setReport(undefined);
+        setCatalog([]); pin(undefined); compare(undefined);
         throw Error("Session expired. Reopen TraceLocal.command to sign in.");
       }
       if (!response.ok) throw Error("Cannot read traces.");
@@ -264,8 +270,14 @@ function App() {
           if (!signal.aborted) setPolicy(settings);
           return;
         }
-        if (page === "Analytics") {
-          const data = await read(`analytics?hours=${view.hours}&source=${view.source}&failed=${view.failed}`,signal);
+        if (page === "Projects" || !catalog.length) {
+          const releases = await read("projects",signal);
+          if (!signal.aborted) setCatalog(releases);
+        }
+        if (page === "Projects") {
+          setError("");
+        } else if (page === "Analytics") {
+          const data = await read(`analytics?hours=${view.hours}&source=${view.source}&failed=${view.failed}&${labelsQuery(view.labels)}`,signal);
           if (!signal.aborted) setReport(data);
         } else if (page === "Gateway") {
           const data = await read("gateway", signal);
@@ -276,8 +288,8 @@ function App() {
         } else {
           const list: Session[] = sessions ? await read("sessions", signal) : [];
           const sid = list.find(g => g.session_id === session)?.session_id ?? list[0]?.session_id;
-          const drill = interval ? await read(`analytics/traces?start=${interval.start}&end=${interval.end}&source=${view.source}&failed=${view.failed}&page=${interval.page}`,signal) : null;
-          const runs: Trace[] = drill ? drill.traces : sessions ? (sid ? await read("sessions/" + sid, signal) : []) : await read("traces", signal);
+          const drill = interval ? await read(`analytics/traces?start=${interval.start}&end=${interval.end}&source=${view.source}&failed=${view.failed}&page=${interval.page}&${labelsQuery(view.labels)}`,signal) : null;
+          const runs: Trace[] = drill ? drill.traces : sessions ? (sid ? await read("sessions/" + sid, signal) : []) : await read("traces?" + labelsQuery(labels), signal);
           const next = JSON.stringify([runs,list]);
           if (signal.aborted) return;
           setMore(drill?.more ?? false);
@@ -325,8 +337,17 @@ function App() {
     document.addEventListener("visibilitychange", visibility);
     refresh();
     return () => { stop(); document.removeEventListener("visibilitychange",visibility); };
-  }, [key, selected, failedOnly, filter, page, source, session, chat, view, interval, retry, policy]);
+  }, [key, selected, failedOnly, filter, page, source, session, chat, view, interval, retry, policy, labels]);
+  async function compareTo(candidate: Trace) {
+    if (!baseline) return;
+    const response = await fetch(`/api/v1/compare?baseline=${baseline.trace_id}&candidate=${candidate.trace_id}`,
+      {headers:{"x-tracelocal-key":key},cache:"no-store"});
+    if (!response.ok) throw Error();
+    compare(await response.json());
+    globalThis.scrollTo(0,0);
+  }
   function navigate(name: string, window?: typeof interval) {
+    compare(undefined);
     setIntervalView(window);
     setMore(false); setError("");
     setPage(name); setTraces([]); setGroups([]); setSpans([]); openTrace("");
@@ -354,9 +375,9 @@ function App() {
   return <>
     <header><b>TraceLocal</b>
       {key && <nav>
-        {["Explorer", "Sessions", "Analytics", "Gateway", "Integrations"].map(name =>
+        {["Explorer", "Projects", "Sessions", "Analytics", "Gateway", "Integrations"].map(name =>
           <button key={name} aria-pressed={page === name} onClick={() => {
-            if (page !== name || interval) navigate(name);
+            if (page !== name || interval || comparison) navigate(name);
           }}>{name}</button>)}
       </nav>}
       <span>Localhost · {policy?.capture ? "Redaction available" : "Metadata only"}</span>
@@ -371,13 +392,16 @@ function App() {
       <p>Or enter TRACELOCAL_ADMIN_KEY. Agent keys cannot sign in.</p>
       <input type="password" name="key" aria-label="Local key" required autoComplete="off" />
       <button>Connect</button>
-    </form> : page === "Analytics" ? <Analytics report={report} view={view} sources={sources} error={error}
+    </form> : comparison ? <Compare runs={comparison} swap={()=>compare([...comparison].reverse())} close={()=>compare(undefined)} />
+    : page === "Projects" ? <Projects catalog={catalog} session={key} refresh={()=>setRetry(retry+1)}
+      explore={r=>{setLabels(r);setFilter("");setSource("");setFailedOnly(false);navigate("Explorer");}} />
+    : page === "Analytics" ? <Analytics catalog={catalog} report={report} view={view} sources={sources} error={error}
       retry={() => {setError(""); setRetry(retry+1);}}
       explore={(start,end) => navigate("Explorer",{start,end,page:0})}
       change={next => {setReport(undefined); setError(""); setView(next);}} />
     : page === "Gateway" ? gateway && <Gateway data={gateway} localKey={key} explore={provider => {
-      setSource(provider); setFailedOnly(false); setFilter(""); setPage("Explorer");
-    }} /> : page === "Integrations" ? policy && <Integrations activity={activity} localKey={key} policy={policy} /> : <main className="workspace">
+      setLabels(unfiltered);setSource(provider); setFailedOnly(false); setFilter(""); setPage("Explorer");
+    }} /> : page === "Integrations" ? policy && <Integrations catalog={catalog} activity={activity} localKey={key} policy={policy} /> : <main className="workspace">
       {interval ? <section className="heading drill">
         <div><h1>Matching traces</h1>
           <small>{sources[view.source as Source] ?? (view.source ? "SDK / OTLP" : "All sources")} · {view.failed ? "Failed only" : "All statuses"} · {new Date(interval.start/1000).toLocaleString()} – {new Date(interval.end/1000).toLocaleString()}</small>
@@ -401,6 +425,18 @@ function App() {
           <button aria-pressed={chat} onClick={() => {setChat(!chat); setSpans([]);}}>Session history</button>
         </div>}
       </section> : <Overview traces={traces} />}
+      <section className="release-bar">
+        {!sessions && !interval && <ReleaseFilters catalog={catalog} value={labels} change={r=>{
+          setLabels(r);setTraces([]);setSpans([]);openTrace("");
+        }} />}
+        {interval && <small>{Object.values(view.labels).filter(Boolean).join(" · ")}</small>}
+        {baseline && <small>Baseline: {tag(baseline)} · {baseline.trace_id.slice(0,8)}</small>}
+        {baseline && <button onClick={()=>pin(undefined)}>Clear baseline</button>}
+        {current && !chat && (!baseline ? <button onClick={()=>pin(current)}>Pin as baseline</button>
+          : <button disabled={baseline.trace_id===current.trace_id} onClick={()=>compareTo(current).catch(()=>{
+            pin(undefined);setError("Trace comparison unavailable. Select two retained traces.");
+          })}>Compare with baseline</button>)}
+      </section>
       <aside>
         <h2>{interval ? "Trace results" : sessions ? "Session traces" : "Recent traces"}</h2>
         {interval ? <div className="pagination">
@@ -419,6 +455,7 @@ function App() {
         {visible.map(t =>
           <button key={t.trace_id} aria-pressed={!chat && current === t} onClick={() => openTrace(t.trace_id)}>
             <strong>{t.name}</strong><em>{ms(t)}</em>
+            {t.project && <small>{tag(t)} · {t.trace_id.slice(0,8)}</small>}
             {t.source !== "other" && <small>{sources[t.source]}</small>}
             <small className={t.failed ? "error" : ""}>{t.failed ? "Failed" : "No errors"} · {new Date(t.start / 1000).toLocaleString()}</small>
           </button>)}

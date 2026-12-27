@@ -44,7 +44,15 @@ def _scrub(value, depth=0):
 
 class Client:
     def __init__(self, *, names=(), models=(), port=4318, capture="metadata", session_id=None,
-                 batch_delay_ms=10, queue_wait_ms=25, retries=2):
+                 batch_delay_ms=10, queue_wait_ms=25, retries=2,
+                 project=None, environment=None, version=None):
+        self._labels = {}
+        if any(v is not None for v in (project, environment, version)):
+            self._labels = {"tracelocal.project": project, "deployment.environment.name": environment,
+                            "service.version": version}
+            if not all(isinstance(v, str) and re.fullmatch(r"[a-zA-Z0-9._-]{1,48}", v)
+                       for v in self._labels.values()):
+                raise ValueError("Provide project, environment and version as static labels (1-48 letters, digits, dots, underscores or hyphens)")
         if not all(math.isfinite(v) and 0 <= v <= 1000 for v in (batch_delay_ms, queue_wait_ms)):
             raise ValueError("batch_delay_ms and queue_wait_ms must be between 0 and 1000")
         if not isinstance(retries, int) or not 0 <= retries <= 5:
@@ -202,6 +210,8 @@ class Client:
             while (first := self._jobs.get()) is not None:
                 request = ExportTraceServiceRequest()
                 resource = request.resource_spans.add()
+                for field, value in self._labels.items():
+                    resource.resource.attributes.add(key=field).value.string_value = value
                 if self.session_id:
                     resource.resource.attributes.add(key="tracelocal.session").value.string_value = self.session_id
                 spans = resource.scope_spans.add().spans

@@ -17,7 +17,7 @@ pub struct Cache(Arc<Mutex<Reports>>);
 #[derive(Default)]
 struct Reports {
     generation: u64,
-    entries: HashMap<(i64, String, bool), (Instant, serde_json::Value)>,
+    entries: HashMap<Filters, (Instant, serde_json::Value)>,
 }
 
 impl Cache {
@@ -28,12 +28,14 @@ impl Cache {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Hash)]
 pub struct Filters {
     hours: Option<i64>,
     source: Option<String>,
     #[serde(default)]
     failed: bool,
+    #[serde(flatten)]
+    labels: crate::projects::Selection,
 }
 
 #[derive(FromRow)]
@@ -117,13 +119,14 @@ struct Operation {
 const WINDOW: &str = "WITH selected AS (
     SELECT trace_id, start, end-start AS duration, failed
     FROM traces t WHERE start>=?1 AND start<?2 AND (?4=0 OR failed=1) AND
+    (?5='' OR project=?5) AND (?6='' OR environment=?6) AND (?7='' OR version=?7) AND
     (?3='' OR COALESCE((SELECT source FROM trace_sources WHERE trace_id=t.trace_id
         ORDER BY received DESC, source LIMIT 1), 'other')=?3)
 )";
 
 // Keep a single duration per trace, including traces with no model spans.
 const SERIES: &str = "
-SELECT (t.start-?1)/?5 AS bucket, sum(t.failed) AS failures,
+SELECT (t.start-?1)/?8 AS bucket, sum(t.failed) AS failures,
        coalesce(sum((SELECT sum(input) FROM spans WHERE trace_id=t.trace_id AND kind IN ('llm','embedding'))),0) AS input,
        coalesce(sum((SELECT sum(output) FROM spans WHERE trace_id=t.trace_id AND kind IN ('llm','embedding'))),0) AS output,
        json_group_array(t.duration) AS durations
@@ -150,6 +153,8 @@ fn validate_source(source: &str) -> Result<(), StatusCode> {
 
 #[derive(Deserialize)]
 pub struct Interval {
+    #[serde(flatten)]
+    labels: crate::projects::Selection,
     start: i64,
     end: i64,
     #[serde(default)]
@@ -173,13 +178,16 @@ pub async fn traces(
         SELECT t.*, st.session_id, COALESCE((SELECT source FROM trace_sources
           WHERE trace_id=t.trace_id ORDER BY received DESC, source LIMIT 1),'other') AS source
         FROM selected JOIN traces t USING(trace_id) LEFT JOIN session_traces st USING(trace_id)
-        ORDER BY t.start DESC,t.trace_id LIMIT 101 OFFSET ?5"
+        ORDER BY t.start DESC,t.trace_id LIMIT 101 OFFSET ?8"
     );
     let mut rows = sqlx::query_as::<_, crate::storage::Trace>(&sql)
         .bind(q.start)
         .bind(q.end)
         .bind(q.source)
         .bind(q.failed)
+        .bind(q.labels.project)
+        .bind(q.labels.environment)
+        .bind(q.labels.version)
         .bind(i64::from(q.page) * 100)
         .fetch_all(&db)
         .await
@@ -202,9 +210,9 @@ pub async fn report(
         720 => 30,
         _ => return Err(StatusCode::BAD_REQUEST),
     };
-    let source = filters.source.unwrap_or_default();
-    validate_source(&source)?;
-    let key = (hours, source.clone(), filters.failed);
+    let source = filters.source.as_deref().unwrap_or_default();
+    validate_source(source)?;
+    let key = filters.clone();
     let generation = {
         let reports = cache.0.lock().unwrap();
         if let Some((at, report)) = reports.entries.get(&key)
@@ -226,8 +234,11 @@ pub async fn report(
     let samples = sqlx::query_as::<_, Samples>(&format!("{WINDOW}{SERIES}"))
         .bind(start)
         .bind(end)
-        .bind(&source)
+        .bind(source)
         .bind(filters.failed)
+        .bind(&filters.labels.project)
+        .bind(&filters.labels.environment)
+        .bind(&filters.labels.version)
         .bind(width)
         .fetch_all(&mut *tx)
         .await
@@ -237,6 +248,9 @@ pub async fn report(
         .bind(end)
         .bind(source)
         .bind(filters.failed)
+        .bind(&filters.labels.project)
+        .bind(&filters.labels.environment)
+        .bind(&filters.labels.version)
         .fetch_all(&mut *tx)
         .await
         .map_err(error)?;
@@ -249,6 +263,9 @@ pub async fn report(
     // A commit while this snapshot was being calculated must not repopulate stale data.
     let mut reports = cache.0.lock().unwrap();
     if reports.generation == generation {
+        if reports.entries.len() >= 64 {
+            reports.entries.clear();
+        }
         reports.entries.insert(key, (at, report.clone()));
     }
     Ok(Json(report))

@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { KeyActions, scopedKey, type Policy } from "./Access";
+import { tag, type Release } from "./Projects";
 
 export const sources = { copilot: "GitHub Copilot CLI", claude: "Claude Code" };
 export type Source = keyof typeof sources;
 type Activity = { source: Source; count: number; received: number };
 
-function command(source: Source, capture: boolean) {
+function command(source: Source, capture: boolean, release?:Release) {
   const endpoint = `http://127.0.0.1:${location.port || "80"}`;
   const flags = source === "copilot" ? `export COPILOT_OTEL_ENABLED=true
 export COPILOT_OTEL_EXPORTER_TYPE=otlp-http
@@ -29,7 +30,7 @@ unset OTEL_EXPORTER_OTLP_TRACES_HEADERS OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
 unset OTEL_EXPORTER_OTLP_METRICS_ENDPOINT OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
 unset OTEL_EXPORTER_OTLP_METRICS_HEADERS OTEL_EXPORTER_OTLP_LOGS_HEADERS
 session_id=$(openssl rand -hex 16)
-export OTEL_RESOURCE_ATTRIBUTES="\${OTEL_RESOURCE_ATTRIBUTES:+$OTEL_RESOURCE_ATTRIBUTES,}tracelocal.session=$session_id"
+export OTEL_RESOURCE_ATTRIBUTES="\${OTEL_RESOURCE_ATTRIBUTES:+$OTEL_RESOURCE_ATTRIBUTES,}tracelocal.session=$session_id${release ? `,tracelocal.project=${release.project},deployment.environment.name=${release.environment},service.version=${release.version}` : ""}"
 export OTEL_EXPORTER_OTLP_ENDPOINT=${endpoint}
 export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 export OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf
@@ -40,11 +41,13 @@ exec ${source}
 '`;
 }
 
-export function Integrations({ activity, localKey, policy }: { activity: Activity[]; localKey: string; policy: Policy }) {
+export function Integrations({ activity, localKey, policy, catalog }: { activity: Activity[]; localKey: string; policy: Policy; catalog: Release[] }) {
+  const [release, setRelease] = useState("");
   const [source, choose] = useState<Source>("copilot");
   const [message, setMessage] = useState("");
   const [test, setTest] = useState("");
   const [capture, setCapture] = useState(false);
+  const launch = command(source,capture,catalog.find(r=>tag(r)===release));
   async function copy(value: string, label: string) {
     try {
       await navigator.clipboard.writeText(value);
@@ -90,6 +93,10 @@ export function Integrations({ activity, localKey, policy }: { activity: Activit
       <small>OTLP / HTTP · PROTOBUF{source === "claude" && " · BETA TRACING"}</small>
       <h2>{sources[source]}</h2>
       <p>Connect one new terminal session. Your saved settings won’t change.</p>
+      <select aria-label="Agent release" value={release} onChange={e=>setRelease(e.target.value)}>
+        <option value="">No project labels</option>
+        {catalog.map(r=><option key={tag(r)}>{tag(r)}</option>)}
+      </select>
       <section className="profile">
         <label><input type="checkbox" disabled={!policy.capture} checked={capture} onChange={e => {setCapture(e.target.checked); setMessage("");}} />
           Include redacted messages and tool calls · 24 hours</label>
@@ -99,8 +106,8 @@ export function Integrations({ activity, localKey, policy }: { activity: Activit
       <ol>
         <li><strong>Start in your project terminal</strong>
           <p>Paste and run the launch command. It does not contain your key.</p>
-          <div className="actions"><button onClick={() => copy(command(source, capture), "Command")}>Copy launch command</button></div>
-          <details key={source}><summary>Review command</summary><pre>{command(source, capture)}</pre></details>
+          <div className="actions"><button onClick={() => copy(launch, "Command")}>Copy launch command</button></div>
+          <details key={source}><summary>Review command</summary><pre>{launch}</pre></details>
         </li>
         <li><strong>Authenticate if prompted</strong>
           <p>Paste the key at the hidden “TraceLocal key” prompt, then press Enter.</p>

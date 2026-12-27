@@ -127,6 +127,54 @@ Stop with `kill "$server_pid"`. The database persists across restarts.
 Use `--db /private/path/traces.sqlite` to override the default OS data
 directory. Use a private directory with restricted filesystem permissions.
 
+## Projects, environments and agent versions
+
+Use **Projects → Register a release** to approve an exact combination of
+three static labels. Each accepts 1–48 ASCII letters, digits, dots, hyphens
+or underscores. Use non-sensitive names: the catalog persists independently
+of trace retention. These labels organize telemetry; they do not isolate
+clients or grant permissions. Registration requires a dashboard session.
+
+```python
+with Client(project="booking", environment="local", version="v1") as client:
+    with client.span("research", "AGENT"):
+        pass
+```
+
+The booking demo's `local` releases `v1` and `v2` are pre-registered.
+For a CLI, select the release under **Integrations** before copying the
+launch command. For OTLP, set the resource attributes `tracelocal.project`,
+`deployment.environment.name` and `service.version`. A producer must send
+all three. Only the first approved combination on a newly inserted span
+is assigned to a trace. Older traces, unknown combinations and unlabeled
+gateway requests remain available without labels.
+
+Filter **Explorer** or **Analytics** by any of the three fields. Analytics
+saved filters and drill-down preserve these settings. `GET /api/v1/projects`
+lists approved releases; `POST /api/v1/projects` registers a JSON object with
+`project`, `environment`, `version`. The trace list and both analytics
+endpoints accept these same optional query parameters.
+
+## Compare two traces
+
+Select a trace and **Pin as baseline**. Change filters or sessions, select
+a different trace and **Compare with baseline**. Swap the sides to reverse
+the deltas. The read-only endpoint
+`GET /api/v1/compare?baseline=<trace_id>&candidate=<trace_id>` uses all
+stored spans for each trace and returns metadata, not conversation text.
+Durations by operation sum all matching spans and may overlap. Usage totals
+exclude parent agents. A single pair cannot establish answer quality or a
+statistically reliable performance improvement.
+
+With the booking prerequisites installed and TraceLocal stopped, run
+`./TraceLocal.command --gateway --compare-booking` to generate two
+metadata-only sessions. Alternatively run `.venv/bin/python examples/booking.py
+--version v1` and repeat with `--version v2` against the running server.
+Compare **Booking agent: search** across versions, then compare the two
+confirmation traces separately. Both versions parse the request with Qwen
+and use the same simulated inventory. Only v1 calls the model to rephrase
+the verified answer; v2 returns that answer directly.
+
 ## Historical analytics
 
 Choose **Analytics** to compare the last hour, 24 hours, 7 days or 30 days.

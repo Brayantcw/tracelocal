@@ -124,6 +124,47 @@ class Integration(unittest.TestCase):
             self.assertNotIn(b"demo@example.com", payload)
             self.assertIn(b"[redacted]", payload)
 
+    def test_release_registration_and_comparison(self):
+        path = "/api/v1/projects"
+        token = self.request("/api/v1/login", b"", self.admin)[1].decode()
+        def create(project, key=token):
+            conn = http.client.HTTPConnection("127.0.0.1", self.http, timeout=3)
+            try:
+                body = json.dumps(dict(project=project, environment="qa",version="1.0"))
+                conn.request("POST", path, body, {"x-tracelocal-key":key,"content-type":"application/json"})
+                return conn.getresponse().status
+            finally:
+                conn.close()
+        self.assertEqual(create("sample",self.read_key),401)
+        self.assertEqual(create("personal data"),400)
+        self.assertEqual(create("sample"),201)
+        self.assertEqual(create("sample"),409)
+        for project in ("sample",MARKER):
+            with Client(port=self.http,project=project,environment="qa",version="1.0") as client:
+                with client.span("agent","AGENT") as agent:
+                    agent.update(input_tokens=123)
+                    with client.span("lookup","LLM") as model:
+                        model.update(input_tokens=3,output_tokens=2)
+        unassigned, tagged = self.read()
+        self.assertIsNone(unassigned["project"])
+        query = "?project=sample&environment=qa&version=1.0"
+        self.assertEqual(self.read(query),[tagged])
+        self.assertEqual(self.read("?project=sample&version=2"),[])
+        api = "/api/v1/analytics"
+        report = json.loads(self.request(api+query)[1])
+        self.assertEqual(report["summary"]["traces"],1)
+        self.assertIsNone(json.loads(self.request(api+"?environment=local")[1])["summary"])
+        window = f"&start={report['start']}&end={report['end']}"
+        self.assertEqual(json.loads(self.request(api+"/traces"+query+window)[1])["traces"],[tagged])
+        compare = f"/api/v1/compare?baseline={tagged['trace_id']}&candidate="
+        self.assertEqual(self.request(compare+tagged["trace_id"])[0],400)
+        self.assertEqual(self.request(compare+"missing")[0],404)
+        pair = json.loads(self.request(compare+unassigned["trace_id"])[1])
+        self.assertEqual(pair[0]["trace"]["version"],"1.0")
+        self.assertEqual(pair[0]["steps"][0]["input"],3)
+        for file in self.directory.iterdir():
+            self.assertNotIn(MARKER.encode(),file.read_bytes())
+
     def test_analytics(self):
         path = "/api/v1/analytics"
         self.assertEqual(self.request(path, key="")[0], 401)

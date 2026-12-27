@@ -12,6 +12,9 @@ use tokio::sync::{mpsc, oneshot};
 
 #[derive(Default, FromRow, Serialize)]
 pub struct Span {
+    #[sqlx(skip)]
+    #[serde(skip)]
+    pub release: Option<crate::projects::Release>,
     #[serde(skip)]
     pub usage_mask: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -39,6 +42,9 @@ pub struct Span {
 
 #[derive(FromRow, Serialize)]
 pub struct Trace {
+    project: Option<String>,
+    environment: Option<String>,
+    version: Option<String>,
     session_id: Option<String>,
     source: String,
     trace_id: String,
@@ -61,7 +67,7 @@ pub async fn open(path: &std::path::Path, days: u32) -> sqlx::Result<SqlitePool>
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&mut *tx)
         .await?;
-    if version > 8 {
+    if version > 9 {
         return Err(sqlx::Error::Protocol(
             "Database requires a newer TraceLocal release".into(),
         ));
@@ -138,6 +144,11 @@ pub async fn open(path: &std::path::Path, days: u32) -> sqlx::Result<SqlitePool>
         )
         .execute(&mut *tx)
         .await?;
+    }
+    if version < 9 {
+        sqlx::raw_sql(include_str!("projects.sql"))
+            .execute(&mut *tx)
+            .await?;
     }
     purge(&mut tx, days).await?;
     tx.commit().await?;
@@ -308,7 +319,40 @@ async fn commit(db: &SqlitePool, batch: &[Write]) -> sqlx::Result<()> {
                 .push_bind(s.usage_mask);
         });
         query.push(" ON CONFLICT(trace_id,id) DO NOTHING");
-        query.build().persistent(false).execute(&mut *tx).await?;
+        if job.rows.iter().any(|s| s.release.is_some()) {
+            query.push(" RETURNING trace_id,id");
+            let added: std::collections::HashSet<(String, String)> = query
+                .build_query_as()
+                .persistent(false)
+                .fetch_all(&mut *tx)
+                .await?
+                .into_iter()
+                .collect();
+            let mut labels = std::collections::HashMap::new();
+            for span in &job.rows {
+                if let Some(release) = &span.release
+                    && added.contains(&(span.trace_id.clone(), span.id.clone()))
+                {
+                    labels.entry(&span.trace_id).or_insert(release);
+                }
+            }
+            if !labels.is_empty() {
+                let mut update =
+                    sqlx::QueryBuilder::new("WITH approved(id,project,environment,version) AS (");
+                update.push_values(labels, |mut values, (id, r)| {
+                    values
+                        .push_bind(id)
+                        .push_bind(&r.project)
+                        .push_bind(&r.environment)
+                        .push_bind(&r.version);
+                });
+                update.push(") UPDATE traces SET project=a.project,environment=a.environment,version=a.version
+                    FROM approved a WHERE traces.trace_id=a.id AND traces.project IS NULL");
+                update.build().persistent(false).execute(&mut *tx).await?;
+            }
+        } else {
+            query.build().persistent(false).execute(&mut *tx).await?;
+        }
     }
     tx.commit().await
 }
@@ -337,13 +381,18 @@ pub async fn writer(
     }
 }
 
-pub async fn recent(State(db): State<SqlitePool>) -> Result<Json<Vec<Trace>>, StatusCode> {
+pub async fn recent(
+    State(db): State<SqlitePool>,
+    axum::extract::Query(labels): axum::extract::Query<crate::projects::Selection>,
+) -> Result<Json<Vec<Trace>>, StatusCode> {
     sqlx::query_as(
         "SELECT traces.*, (SELECT session_id FROM session_traces WHERE trace_id=traces.trace_id) AS session_id,
         COALESCE((SELECT source FROM trace_sources
         WHERE trace_id=traces.trace_id ORDER BY received DESC, source LIMIT 1), 'other') AS source
-        FROM traces ORDER BY start DESC LIMIT 100",
+        FROM traces WHERE (?1='' OR project=?1) AND (?2='' OR environment=?2) AND (?3='' OR version=?3)
+        ORDER BY start DESC LIMIT 100",
     )
+    .bind(labels.project).bind(labels.environment).bind(labels.version)
     .fetch_all(&db)
     .await
     .map(Json)

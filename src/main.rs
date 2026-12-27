@@ -4,6 +4,7 @@ mod content;
 mod gateway;
 mod graph;
 mod ingest;
+mod projects;
 mod storage;
 
 use axum::{
@@ -199,6 +200,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let drain = CancellationToken::new();
     let (sender, receiver) = mpsc::channel(32);
     let collector = ingest::Collector {
+        catalog: projects::Catalog::default(),
         models: Arc::new(opts.allow_models.iter().cloned().collect()),
         capture_enabled: opts.allow_redacted,
         names: Arc::new(opts.allow_names.into_iter().collect()),
@@ -232,6 +234,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .as_ref()
         .map(|(listener, _)| listener.local_addr().unwrap().port());
     let db = storage::open(&path, opts.retention_days).await?;
+    collector.catalog.load(&db).await?;
     #[cfg(unix)]
     if desktop && !codes.lock().unwrap().is_empty() {
         listen_for_reopen(path.parent().unwrap(), codes.clone(), stop.clone())?;
@@ -260,6 +263,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/demo", post(ingest::demo))
         .with_state(collector.clone())
         .route("/api/v1/traces", get(storage::recent))
+        .route("/api/v1/compare", get(projects::compare))
+        .route(
+            "/api/v1/projects",
+            get(projects::list).post(projects::register),
+        )
+        .layer(axum::Extension(collector.catalog.clone()))
         .route("/api/v1/analytics", get(analytics::report))
         .route("/api/v1/analytics/traces", get(analytics::traces))
         .layer(axum::Extension(cache))

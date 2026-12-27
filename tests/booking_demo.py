@@ -16,6 +16,7 @@ def run():
     output.mkdir(parents=True, exist_ok=True)
     key = secrets.token_hex(24)
     env = {**os.environ, "TRACELOCAL_ADMIN_KEY": key, "TRACELOCAL_READ_KEY":secrets.token_hex(24),
+           "TRACELOCAL_KEY":secrets.token_hex(24),
            "TRACELOCAL_CAPTURE_KEY":secrets.token_hex(24)}
     names = Path("TraceLocal.command").read_text().split('--allow-names "')[1].split('"')[0]
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
@@ -49,7 +50,7 @@ def run():
                 assert ("resume" if name == "Reserve table" else "interrupt") in kinds
                 assert any(e["fields"].get("pending") == ("null" if name == "Reserve table" else "object")
                            for e in events if e["event"] == "update")
-                assert trace["name"] == "Booking agent"
+                assert trace["name"] == ("Booking agent: confirm" if name == "Reserve table" else "Booking agent: search")
                 root, = [s for s in spans if not s["parent"]]
                 assert root["kind"] == "agent"
                 user, = [e for s in spans for e in json.loads(s.get("content", "[]")) if e["role"] == "user"]
@@ -92,6 +93,50 @@ def run():
             page.locator(".turn").nth(1).wait_for()
             page.set_viewport_size({"width": 1380, "height": 2100})
             page.screenshot(path=output / "history.png", full_page=True)
+            subprocess.run([sys.executable, "examples/booking.py", "--port", port, "--version", "v2"],
+                           env={**os.environ, "TRACELOCAL_KEY":env["TRACELOCAL_KEY"]},
+                           check=True, timeout=120)
+            page.set_viewport_size({"width": 1360,"height": 1130})
+            page.get_by_text("Projects", exact=True).click()
+            page.get_by_text("Register release", exact=True).wait_for()
+            page.locator("input[name=project]").fill("travel")
+            page.locator("input[name=environment]").fill("staging")
+            page.locator("input[name=version]").fill("v1.1")
+            page.get_by_text("Register release",exact=True).click()
+            page.get_by_text("travel · staging · v1.1",exact=True).wait_for()
+            page.screenshot(path=output / "projects.png")
+            page.locator(".model").filter(has_text="booking · local · v1").get_by_text("View traces").click()
+            page.locator("aside button").filter(has_text="Booking agent").nth(1).click()
+            page.get_by_text("Pin as baseline").click()
+            page.get_by_label("version",exact=True).select_option("v2")
+            page.locator("aside button").filter(has_text="Booking agent").nth(1).click()
+            page.get_by_text("Compare with baseline").click()
+            page.get_by_text("Compare traces",exact=True).wait_for()
+            assert "Not called" in page.locator(".compare").inner_text()
+            assert "-50.0%" in page.locator(".compare-row").filter(has_text="Model calls").inner_text()
+            page.screenshot(path=output / "compare.png",full_page=True)
+            page.get_by_text("Swap sides").click()
+            assert "v2" in page.locator(".compare-row").first.locator("div").first.inner_text()
+            page.set_viewport_size({"width":390,"height":1580})
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.screenshot(path=output / "compare-mobile.png",full_page=True)
+            page.set_viewport_size({"width": 1360, "height": 1180})
+            page.get_by_text("Analytics",exact=True).click()
+            page.get_by_label("project",exact=True).select_option("booking")
+            page.get_by_label("environment",exact=True).select_option("local")
+            page.get_by_label("version",exact=True).select_option("v2")
+            page.get_by_text("Explore 2 traces",exact=True).wait_for()
+            page.get_by_label("Filter name").fill("Booking v2")
+            page.get_by_text("Save filter",exact=True).click()
+            page.get_by_label("version",exact=True).select_option("v1")
+            page.get_by_text("Booking v2",exact=True).click()
+            assert page.get_by_label("version",exact=True).input_value() == "v2"
+            page.get_by_text("Explore 2 traces",exact=True).click()
+            page.locator("aside button").filter(has_text="booking · local · v2").nth(1).wait_for()
+            page.get_by_text("Integrations",exact=True).click()
+            page.get_by_label("Agent release").select_option(label="booking · local · v1")
+            page.get_by_text("Review command").click()
+            assert "tracelocal.project=booking,deployment.environment.name=local,service.version=v1" in page.locator("pre").inner_text()
             browser.close()
         finally:
             server.terminate()

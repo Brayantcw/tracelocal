@@ -15,7 +15,7 @@ if [[ -S "$socket" ]] && code=$(curl --noproxy '*' --unix-socket "$socket" --max
     exit 0
 fi
 export TRACELOCAL_LAUNCH_CODE="$(openssl rand -hex 32)"
-options=(--allow-names "research,lookup,summarize,Booking agent,Find table,Confirm table,Read request,Check availability,Reserve table,Write reply,Local Qwen,Await confirmation"
+options=(--allow-names "research,lookup,summarize,Booking agent,Booking agent: search,Booking agent: confirm,Find table,Confirm table,Read request,Check availability,Reserve table,Write reply,Local Qwen,Await confirmation"
          --allow-fields "message,pending,result,reply"
          --allow-models "qwen2.5:0.5b,text-embedding-nomic-embed-text-v1.5")
 demo=""
@@ -28,12 +28,13 @@ for arg in "$@"; do
                 export TRACELOCAL_GATEWAY_KEY="${TRACELOCAL_GATEWAY_KEY:-$(openssl rand -hex 24)}"
             fi ;;
         --booking-demo) demo=booking ;;
+        --compare-booking) demo=compare ;;
         --allow-redacted) options+=(--allow-redacted) ;;
         --keychain) options+=(--keychain) ;;
         *) echo "Unknown option: $arg" >&2; exit 1 ;;
     esac
 done
-if [[ "$demo" == booking ]]; then
+if [[ "$demo" == booking || "$demo" == compare ]]; then
     export TRACELOCAL_KEY="${TRACELOCAL_KEY:-$(openssl rand -hex 24)}"
     export TRACELOCAL_CAPTURE_KEY="${TRACELOCAL_CAPTURE_KEY:-$(openssl rand -hex 24)}"
 fi
@@ -60,7 +61,11 @@ for attempt in {1..100}; do
         echo "Opening TraceLocal. Press Ctrl+C here to stop."
         open "$url/#launch=$launch_code"
         unset launch_code
-        if [[ "$demo" == booking ]]; then
+        if [[ "$demo" == compare ]]; then
+            for version in v1 v2; do
+                TRACELOCAL_KEY="$demo_key" .venv/bin/python examples/booking.py --version "$version" || echo "Booking demo failed; check Ollama and the booking extra." >&2
+            done
+        elif [[ "$demo" == booking ]]; then
             if [[ " ${options[*]} " == *" --allow-redacted "* ]]; then
                 TRACELOCAL_CAPTURE_KEY="$capture_key" .venv/bin/python examples/booking.py --redacted
             else

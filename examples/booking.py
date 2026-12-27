@@ -15,7 +15,8 @@ from pydantic import BaseModel, Field, ValidationError
 from tracelocal import Client
 from tracelocal.langgraph import stream
 
-NAMES = ("Booking agent", "Find table", "Confirm table", "Await confirmation", "Read request",
+NAMES = ("Booking agent", "Booking agent: search", "Booking agent: confirm",
+         "Find table", "Confirm table", "Await confirmation", "Read request",
          "Check availability", "Reserve table", "Write reply", "Local Qwen")
 DEMO = ("Is a table for 2 available at 19:00 tonight?", "Confirm")
 
@@ -32,7 +33,7 @@ class State(TypedDict, total=False):
     reply: str
 
 
-def build_agent(model):
+def build_agent(model, version="v1"):
     available = {"18:00": 4, "19:00": 2, "20:30": 6}
 
     @tool
@@ -79,6 +80,8 @@ def build_agent(model):
             text = "No table is pending. Please request a table first."
         else:
             text = "No table was reserved. Try a different party size or time."
+        if version == "v2":
+            return {"reply": text}
         messages = [("system", "You are a restaurant host. Repeat the verified booking message exactly without commentary."),
                     ("human", text)]
         answer = model.invoke(messages, config={"run_name": "Local Qwen"})
@@ -108,6 +111,8 @@ def main():
     parser.add_argument("--redacted", action="store_true", help="Opt in to 24-hour redacted message and tool capture")
     parser.add_argument("--interactive", action="store_true", help="Enter requests instead of running the scripted demo")
     parser.add_argument("--port", type=int, default=4318)
+    parser.add_argument("--version", choices=["v1", "v2"], default="v1",
+                        help="v2 uses verified inventory text instead of a second model call")
     args = parser.parse_args()
     variable = "TRACELOCAL_CAPTURE_KEY" if args.redacted else "TRACELOCAL_KEY"
     if not os.environ.get(variable):
@@ -115,12 +120,13 @@ def main():
     session = uuid.uuid4()
     model = ChatOllama(model="qwen2.5:0.5b", base_url="http://127.0.0.1:11434",
                        temperature=0, num_ctx=2048, num_predict=96)
-    agent = build_agent(model)
+    agent = build_agent(model, args.version)
     with tracing_context(enabled=False), Client(
         names=NAMES, models=["qwen2.5:0.5b"], port=args.port, session_id=session,
+        project="booking", environment="local", version=args.version,
         capture="redacted" if args.redacted else "metadata",
     ) as client:
-        config = {"configurable": {"thread_id": str(session)}, "run_name": "Booking agent"}
+        config = {"configurable": {"thread_id": str(session)}}
         print(f"Simulated tables only · TraceLocal session {session.hex[:8]}")
         print("Ask for a party size and time (18:00, 19:00 or 20:30). Type Confirm to reserve, Enter to exit.")
         prompts = iter(lambda: input("You: ").strip(), "") if args.interactive else DEMO
@@ -129,6 +135,7 @@ def main():
             if not args.interactive:
                 print("You:", message)
             inputs = Command(resume=message) if paused else {"message": message}
+            config["run_name"] = "Booking agent: confirm" if message.lower() == "confirm" else "Booking agent: search"
             for _ in stream(agent, inputs, config=config, client=client, agent_input="message",
                             fields=("message", "pending", "result", "reply")):
                 pass

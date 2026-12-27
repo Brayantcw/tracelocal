@@ -80,7 +80,7 @@ def capture(output, executable, gateway=False):
             requests = []
             page.on("request", lambda r: requests.append(r.url))
             page.wait_for_timeout(2250)
-            assert url + "/api/v1/traces" in requests
+            assert any(path.startswith(url + "/api/v1/traces?") for path in requests)
             assert not any("/api/v1/traces/" in path for path in requests)
             page.evaluate("""() => {
               Object.defineProperty(document, 'hidden', {configurable: true, value: true});

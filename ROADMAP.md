@@ -1,6 +1,6 @@
 # TraceLocal: project status and roadmap
 
-Snapshot: 2026-12-27. Phase 5.5 reliability and performance work is implemented.
+Snapshot: 2026-12-27. Release organization and trace comparison are implemented ahead of Phase 6.
 See [README.md](README.md) for build, launch, instrumentation and test commands.
 
 ## Purpose
@@ -29,6 +29,7 @@ inference local or disable a provider's own telemetry.
 | Analytics phase 5 | Rolling 1h/24h/7d/30d reports, source filters, interactive trends, latency percentiles, model and tool comparisons, browser-local rates | Analyze history beyond the latest 100 traces without duplicating parent token totals |
 | Reliability phase 5.5 | Keep-alive SDK exporter, micro-batches, bounded waits and retries, loss counters, supervised listeners and write draining, report caching, visibility-aware polling and paged timelines | Reduce burst losses and redundant work without a separate broker |
 | Analytics review | Claude token fallback, usage and pricing coverage, refresh errors, named filters and chart-to-trace drill-down | Connect trends to individual runs without storing extra content |
+| Projects and comparison | Approved project/environment/version combinations, SDK and CLI labeling, saved release filters and side-by-side comparisons | Compare the same booking workflow across v1 and v2 using metadata only |
 
 The Explorer shows the latest 100 traces and up to 2,000 spans per trace.
 Summary metrics use that recent window, not all-time traffic. Provider
@@ -94,8 +95,7 @@ API server.
    Reopening a closed tab is supported via the macOS launcher. Add explicit deletion.
 2. **Phase 2 follow-ups.** The graph represents recorded parent-child
    relationships. Add explicit handoffs, loop and retry detection, critical
-   paths, session pagination and projects with environments, agent versions
-   and trace comparison. Validate session grouping with more live exporters.
+   paths and session pagination. Validate session grouping with more live exporters.
 3. **Phase 3 follow-ups.** Correlate concurrent tasks of the same node,
    add navigation between resumed traces and profile high-volume streams.
    Time travel would require a separate privacy and side-effect design;

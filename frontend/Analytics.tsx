@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ReleaseFilters, unfiltered, type Release } from "./Projects";
 
 type Bucket = {
   bucket: number; traces: number; failures: number; input: number; output: number;
@@ -27,7 +28,7 @@ function estimate(model: Operation, rates: Rates) {
 }
 
 type Explore = (start: number, end: number) => void;
-export type View = {hours: number; source: string; failed: boolean};
+export type View = {hours: number; source: string; failed: boolean; labels: Release};
 const filterKey = "tracelocal.analytics.filters.v1";
 type Saved = View & {name: string};
 
@@ -38,7 +39,8 @@ function SavedViews({view, change, sources}: {view: View; change: (view: View) =
     try {
       return JSON.parse(localStorage.getItem(filterKey) ?? "[]").filter((v: Saved) =>
         typeof v.name === "string" && [1,24,168,720].includes(v.hours) &&
-        ["", "other", ...Object.keys(sources)].includes(v.source) && typeof v.failed === "boolean");
+        ["", "other", ...Object.keys(sources)].includes(v.source) && typeof v.failed === "boolean")
+        .map((s:Saved) => ({...s, labels: s.labels ?? unfiltered}));
     } catch { return []; }
   });
   function store(items: Saved[]) {
@@ -53,8 +55,9 @@ function SavedViews({view, change, sources}: {view: View; change: (view: View) =
       {saved.some(s => s.name === name.trim()) ? "Replace filter" : "Save filter"}
     </button>
     {saved.map(s => <div key={s.name}>
-      <button aria-pressed={s.source===view.source && s.hours===view.hours && s.failed===view.failed}
-        onClick={() => change({hours:s.hours,source:s.source,failed:s.failed})}>{s.name}</button>
+      <button aria-pressed={s.source===view.source && s.hours===view.hours && s.failed===view.failed &&
+        JSON.stringify(s.labels)===JSON.stringify(view.labels)}
+        onClick={() => change({hours:s.hours,source:s.source,failed:s.failed,labels:s.labels})}>{s.name}</button>
       <button aria-label={`Delete ${s.name}`} onClick={() => store(saved.filter(item => item !== s))}>×</button>
     </div>)}
     {error && <small role="alert">{error}</small>}
@@ -98,7 +101,8 @@ function Trend({ report, metric, explore }: { report: Report; metric: "volume" |
   </article>;
 }
 
-export function Analytics({report, view, sources, change, explore, error, retry}: {
+export function Analytics({report, view, sources, change, explore, error, retry, catalog}: {
+  catalog: Release[];
   report?: Report; view: View; sources: Record<string,string>; error: string;
   change: (view: View) => void; explore: Explore; retry: () => void;
 }) {
@@ -141,6 +145,7 @@ export function Analytics({report, view, sources, change, explore, error, retry}
       </div>
     </section>
     <section>
+      <ReleaseFilters catalog={catalog} value={view.labels} change={labels=>change({...view,labels})} />
       <SavedViews view={view} change={change} sources={sources} />
       {error && <div role="alert" className="actions error">{report ? "Refresh failed. Showing the last snapshot." : "Could not load analytics."}<button onClick={retry}>Retry</button></div>}
       {report && <div className="heading">
