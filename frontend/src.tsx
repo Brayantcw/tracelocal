@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Graph } from "./Graph";
+import { EventInspector, Timeline, filteredEvents, type EventSpan, type GraphEvent } from "./LangGraph";
 import "./style.css";
 import { Integrations, sources, type Source } from "./Integrations";
 
@@ -8,7 +9,7 @@ type Run = { trace_id: string; name: string; start: number; end: number; failed:
 type Trace = Run & { count: number; tokens: number; source: Source | "other"; session_id?: string };
 type Session = Pick<Trace, "start" | "end" | "count" | "tokens" | "source"> & {session_id: string; failures: number};
 type Entry = {role: "user" | "assistant" | "arguments" | "result"; body: unknown};
-export type Span = Run & { parent: string; id: string; kind: string; input: number; output: number; content?: Entry[]; expires?: number };
+export type Span = Run & { parent: string; id: string; kind: string; input: number; output: number; content?: Entry[]; expires?: number; graph?: GraphEvent };
 const ms = (r: Run) => `${((r.end - r.start) / 1000).toFixed(2)} ms`;
 
 function tree(spans: Span[]) {
@@ -81,7 +82,12 @@ function Debugger({ trace, spans, initial }: { trace: Trace; spans: Span[]; init
   const [active, setActive] = useState(initial);
   const [tab, setTab] = useState("Graph");
   const [all, setAll] = useState(false);
-  const full = tree(spans);
+  const [eventId, setEventId] = useState("");
+  const [eventFilter, setEventFilter] = useState("all");
+  const events = spans.filter((s): s is EventSpan => !!s.graph).sort((a,b) => a.graph.sequence - b.graph.sequence);
+  const matching = filteredEvents(events, eventFilter);
+  const event = matching.find(s => s.id === eventId) ?? matching[0];
+  const full = tree(spans.filter(s => !s.graph));
   const simple = full.filter(([s]) => s.failed || s.content || !s.parent ||
     (s.kind && s.kind !== "other" && !(s.kind === "chain" && s.name === "operation")));
   const ordered = all || !simple.length ? full : simple;
@@ -90,13 +96,15 @@ function Debugger({ trace, spans, initial }: { trace: Trace; spans: Span[]; init
   return <><article>
     <small>EXECUTION · {trace.trace_id}</small>
     <h2>{trace.name} <em>{ms(trace)}</em></h2>
-    <p>{trace.count} spans · {trace.tokens.toLocaleString()} reported tokens</p>
+    <p>{trace.count - events.length} spans{events.length > 0 && ` · ${events.length} graph events`} · {trace.tokens.toLocaleString()} reported tokens</p>
     {trace.count > 2000 && <p>Showing the first 2,000 spans.</p>}
     <div className="tabs">
-      {["Graph", "Execution", "Conversation", "JSON"].map(name =>
+      {["Graph", ...(events.length ? ["LangGraph"] : []), "Execution", "Conversation", "JSON"].map(name =>
         <button key={name} aria-pressed={tab === name} onClick={() => setTab(name)}>{name}</button>)}
     </div>
-    {tab === "Conversation" ? <Conversation spans={spans} inspect={id => {setActive(id); setTab("Graph");}} />
+    {tab === "LangGraph" ? <Timeline events={events} visible={matching} filter={eventFilter}
+      setFilter={setEventFilter} start={trace.start} selected={event} inspect={setEventId} />
+      : tab === "Conversation" ? <Conversation spans={spans} inspect={id => {setActive(id); setTab("Graph");}} />
       : tab === "JSON" ? <details open><summary>Trace and retained spans</summary><pre className="json">{JSON.stringify({trace, spans}, null, 2)}</pre></details>
       : <>
     {simple.length > 0 && simple.length < full.length && <label><input type="checkbox" checked={all} onChange={e => setAll(e.target.checked)} /> Show {full.length - simple.length} internal spans</label>}
@@ -114,7 +122,7 @@ function Debugger({ trace, spans, initial }: { trace: Trace; spans: Span[]; init
     </>}
     </>}
   </article>
-    {focus && <aside className="inspector">
+    {tab === "LangGraph" ? event && <EventInspector events={events} selected={event} /> : focus && <aside className="inspector">
       <small>SPAN INSPECTOR</small>
       <strong>{focus.name}</strong>
       <p className={focus.failed ? "error" : ""}>{focus.kind || "other"} · {focus.failed ? "Failed" : "No error reported"}</p>

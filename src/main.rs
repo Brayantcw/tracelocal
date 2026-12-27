@@ -1,4 +1,5 @@
 mod content;
+mod graph;
 mod ingest;
 mod storage;
 
@@ -30,6 +31,8 @@ struct Options {
     db: Option<PathBuf>,
     #[arg(long, value_delimiter = ',')]
     allow_names: Vec<String>,
+    #[arg(long, value_delimiter = ',')]
+    allow_fields: Vec<String>,
     #[arg(long, default_value_t = 4318)]
     http_port: u16,
     #[arg(long, default_value_t = 4317)]
@@ -85,6 +88,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let collector = ingest::Collector {
         key: Arc::from(key.as_str()),
         names: Arc::new(opts.allow_names.into_iter().collect()),
+        fields: Arc::new(opts.allow_fields.into_iter().collect()),
         sender,
     };
     let launch = std::env::var("TRACELOCAL_LAUNCH_CODE")

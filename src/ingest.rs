@@ -18,6 +18,7 @@ use tonic::{Request, Response, Status};
 
 #[derive(Clone)]
 pub struct Collector {
+    pub fields: Arc<HashSet<String>>,
     pub key: Arc<str>,
     pub names: Arc<HashSet<String>>,
     pub sender: mpsc::Sender<Write>,
@@ -123,6 +124,18 @@ impl Collector {
                             .unwrap_or_else(|| "operation".into()),
                         ..Default::default()
                     };
+                    if let Some(attr) = s.attributes.iter().find(|a| a.key == "tracelocal.graph") {
+                        if let Some(Value::StringValue(raw)) =
+                            attr.value.as_ref().and_then(|a| a.value.as_ref())
+                            && let Some(event) = crate::graph::GraphEvent::parse(raw, &self.fields)
+                            && !row.parent.is_empty()
+                        {
+                            row.kind = "langgraph".into();
+                            row.graph = Some(sqlx::types::Json(event));
+                            rows.push(row);
+                        }
+                        continue;
+                    }
                     let mut claude_tokens = [0; 4];
                     if capture {
                         row.content = crate::content::extract(&s, source, &self.key);

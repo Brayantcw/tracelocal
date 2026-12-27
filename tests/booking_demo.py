@@ -20,7 +20,7 @@ def run():
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
         server = subprocess.Popen([
             "target/release/tracelocal", "--db", f"{tmp}/demo.sqlite", "--http-port", "0",
-            "--grpc-port", "0", "--allow-names", names,
+            "--grpc-port", "0", "--allow-names", names, "--allow-fields", "message,pending,result,reply",
         ], env=env, stdout=subprocess.PIPE, text=True)
         try:
             url = server.stdout.readline().split()[1]
@@ -39,7 +39,13 @@ def run():
             traces = read("sessions/" + session["session_id"])
             for trace, name in zip(traces, ["Reserve table", "Check availability"], strict=True):
                 spans = read("traces/" + trace["trace_id"])
-                print([(s["name"], s["kind"], s["input"], s["output"]) for s in spans])
+                events = sorted([s["graph"] for s in spans if "graph" in s], key=lambda e: e["sequence"])
+                kinds = [e["event"] for e in events]
+                print(name, kinds)
+                assert {"started", "finished", "update", "checkpoint", "messages"} <= set(kinds)
+                assert ("resume" if name == "Reserve table" else "interrupt") in kinds
+                assert any(e["fields"].get("pending") == ("null" if name == "Reserve table" else "object")
+                           for e in events if e["event"] == "update")
                 assert trace["name"] == "Booking agent"
                 root, = [s for s in spans if not s["parent"]]
                 assert root["kind"] == "agent"
@@ -63,6 +69,21 @@ def run():
             page.locator(".step").filter(has_text="Reserve table").click()
             page.locator(".inspector").get_by_text("DEMO-1900", exact=False).first.wait_for()
             page.screenshot(path=output / "graph.png")
+            page.get_by_text("LangGraph", exact=True).click()
+            page.get_by_label("Event filter").select_option("state")
+            page.locator(".event.update").filter(has_text="Confirm table").click()
+            page.get_by_text("object → null", exact=True).wait_for()
+            page.screenshot(path=output / "langgraph.png")
+            page.locator("aside button").filter(has_text="Booking agent").last.click()
+            page.get_by_text("LangGraph", exact=True).click()
+            page.get_by_label("Event filter").select_option("tasks")
+            page.locator(".event.paused").click()
+            page.get_by_text("Execution paused", exact=False).wait_for()
+            page.screenshot(path=output / "pause.png")
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.locator(".event.paused").scroll_into_view_if_needed()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.screenshot(path=output / "mobile.png")
             page.get_by_text("Session history", exact=True).click()
             page.locator(".turn").nth(1).wait_for()
             page.set_viewport_size({"width": 1380, "height": 2100})

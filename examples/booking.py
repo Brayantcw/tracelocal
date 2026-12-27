@@ -9,12 +9,13 @@ from langchain_core.tools import tool
 from langchain_ollama import ChatOllama
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
 from langsmith import tracing_context
 from pydantic import BaseModel, Field, ValidationError
 from tracelocal import Client
-from tracelocal.langchain import TraceLocalCallback
+from tracelocal.langgraph import stream
 
-NAMES = ("Booking agent", "Find table", "Confirm table", "Read request",
+NAMES = ("Booking agent", "Find table", "Confirm table", "Await confirmation", "Read request",
          "Check availability", "Reserve table", "Write reply", "Local Qwen")
 DEMO = ("Is a table for 2 available at 19:00 tonight?", "Confirm")
 
@@ -83,14 +84,22 @@ def build_agent(model):
         answer = model.invoke(messages, config={"run_name": "Local Qwen"})
         return {"reply": answer.content}
 
+    def wait(state: State):
+        return {"message": interrupt("Type Confirm to reserve or request another table.")}
+
+    def route(state: State):
+        return "Confirm table" if state["message"].strip().lower() == "confirm" else "Find table"
+
     graph = StateGraph(State)
     graph.add_node("Find table", find)
     graph.add_node("Confirm table", confirm)
     graph.add_node("Write reply", reply)
-    graph.add_conditional_edges(START, lambda s: "Confirm table" if s["message"].strip().lower() == "confirm" else "Find table")
+    graph.add_node("Await confirmation", wait)
+    graph.add_conditional_edges(START, route)
+    graph.add_conditional_edges("Await confirmation", route)
     graph.add_edge("Find table", "Write reply")
     graph.add_edge("Confirm table", "Write reply")
-    graph.add_edge("Write reply", END)
+    graph.add_conditional_edges("Write reply", lambda s: "Await confirmation" if s.get("pending") else END)
     return graph.compile(checkpointer=InMemorySaver())
 
 
@@ -110,18 +119,24 @@ def main():
         names=NAMES, port=args.port, session_id=session,
         capture="redacted" if args.redacted else "metadata",
     ) as client:
-        config = {"configurable": {"thread_id": str(session)}, "run_name": "Booking agent",
-                  "callbacks": [TraceLocalCallback(client, agent_input="message")]}
+        config = {"configurable": {"thread_id": str(session)}, "run_name": "Booking agent"}
         print(f"Simulated tables only · TraceLocal session {session.hex[:8]}")
         print("Ask for a party size and time (18:00, 19:00 or 20:30). Type Confirm to reserve, Enter to exit.")
         prompts = iter(lambda: input("You: ").strip(), "") if args.interactive else DEMO
+        paused = False
         for message in prompts:
             if not args.interactive:
                 print("You:", message)
-            state = agent.invoke({"message": message}, config=config)
+            inputs = Command(resume=message) if paused else {"message": message}
+            for _ in stream(agent, inputs, config=config, client=client, agent_input="message",
+                            fields=("message", "pending", "result", "reply")):
+                pass
+            snapshot = agent.get_state(config)
+            paused = bool(snapshot.interrupts)
+            state = snapshot.values
             print("Host:", state["reply"])
             print("Inventory result:", state["result"])
-            if state.get("pending"):
+            if paused:
                 print("Type Confirm to reserve this simulated table.")
     if client.dropped:
         raise SystemExit(f"{client.dropped} spans not acknowledged. Check TraceLocal and your local key.")

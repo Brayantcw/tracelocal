@@ -20,6 +20,12 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTrace
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2_grpc import TraceServiceStub
 from tracelocal import Client
 from tracelocal.langchain import TraceLocalCallback
+from tracelocal.langgraph import astream, stream
+from langgraph.graph import StateGraph, START, END
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import interrupt, Command
+from langsmith import tracing_context
+from typing import TypedDict
 
 MARKER = "must-never-be-saved-19873"
 
@@ -39,7 +45,7 @@ class Integration(unittest.TestCase):
         server = subprocess.Popen([
             "target/debug/tracelocal", "--db", str(self.directory / "db"),
             "--http-port", str(self.http), "--grpc-port", str(self.grpc),
-            "--allow-names", "agent,lookup",
+            "--allow-names", "agent,lookup", "--allow-fields", "pending,reply",
         ], stdout=subprocess.DEVNULL)
         self.addCleanup(server.wait, 5)
         self.addCleanup(server.terminate)
@@ -67,6 +73,61 @@ class Integration(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertNotIn(MARKER.encode(), data)
         return json.loads(data)
+
+    def test_graph_metadata_and_interrupt(self):
+        class State(TypedDict, total=False):
+            pending: dict | None
+            reply: str
+            unapproved: str
+
+        def wait(_):
+            interrupt(MARKER)
+            return {"pending": None}
+
+        child = (StateGraph(State).add_node("lookup", lambda _: {"reply": MARKER})
+                 .add_edge(START, "lookup").add_edge("lookup", END).compile())
+        graph = (StateGraph(State).add_node("agent", child)
+                 .add_node("wait", wait)
+                 .add_edge(START, "agent").add_edge("agent", "wait")
+                 .add_edge("wait", END).compile(checkpointer=InMemorySaver()))
+        config = {"configurable": {"thread_id": "local-test"}}
+        with tracing_context(enabled=False), Client(port=self.http, names=["agent", "lookup"], capture="redacted") as client:
+            args = dict(config=config, client=client, fields=("pending", "unapproved"))
+            list(stream(graph, {"pending": {"secret": MARKER}, "unapproved": MARKER}, **args))
+
+            async def resume():
+                async for _ in astream(graph, Command(resume="done"), **args):
+                    pass
+            asyncio.run(resume())
+        self.assertEqual(client.dropped, 0)
+        resumed, paused = self.read()
+        self.assertFalse(paused["failed"])
+        self.assertFalse(resumed["failed"])
+        events = []
+        for trace in (paused, resumed):
+            spans = self.read("/" + trace["trace_id"])
+            events.extend(s["graph"] for s in spans if "graph" in s)
+        self.assertTrue({"interrupt", "resume", "checkpoint", "paused"} <= {e["event"] for e in events})
+        self.assertTrue(any(e["depth"] == 1 for e in events))
+        self.assertTrue(any(e["fields"] == {"pending": "object"} for e in events))
+        self.assertTrue(all(set(e["fields"]) <= {"pending"} for e in events))
+        for file in self.directory.iterdir():
+            self.assertNotIn(MARKER.encode(), file.read_bytes())
+            self.assertNotIn(b"unapproved", file.read_bytes())
+
+    def test_graph_rejects_content_and_unknown_fields(self):
+        req = ExportTraceServiceRequest()
+        spans = req.resource_spans.add().scope_spans.add().spans
+        for i, fields in enumerate([{"pending": MARKER}, {"pending": "object", MARKER: "string"}], 1):
+            span = spans.add(trace_id=b"a"*16, span_id=i.to_bytes(8), parent_span_id=b"b"*8)
+            span.attributes.add(key="tracelocal.graph").value.string_value = json.dumps({
+                "fields": fields, "event": "update", "sequence": i, "depth": 0, "scope": 0})
+            span.attributes.add(key="tracelocal.user").value.string_value = MARKER
+        self.assertEqual(self.request("/v1/traces", req.SerializeToString(), capture="redacted")[0], 200)
+        trace, = self.read()
+        event, = self.read("/" + trace["trace_id"])
+        self.assertEqual(event["graph"]["fields"], {"pending": "object"})
+        self.assertNotIn("content", event)
 
     def test_cli_sources(self):
         path = "/api/v1/integrations"

@@ -12,6 +12,8 @@ use tokio::sync::{mpsc, oneshot};
 
 #[derive(Default, FromRow, Serialize)]
 pub struct Span {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub graph: Option<sqlx::types::Json<crate::graph::GraphEvent>>,
     pub session_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
@@ -76,6 +78,11 @@ pub async fn open(path: &std::path::Path) -> sqlx::Result<SqlitePool> {
             .execute(&mut *tx)
             .await?;
     }
+    if version < 4 {
+        sqlx::raw_sql("ALTER TABLE spans ADD COLUMN graph TEXT; PRAGMA user_version=4;")
+            .execute(&mut *tx)
+            .await?;
+    }
     sqlx::query(PURGE).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(db)
@@ -101,7 +108,7 @@ async fn commit(db: &SqlitePool, batch: &[Write]) -> sqlx::Result<()> {
     let mut tx = db.begin().await?;
     for job in batch {
         let mut query = sqlx::QueryBuilder::new(
-            "INSERT INTO spans (trace_id,id,parent,name,kind,start,end,failed,input,output,source,content,expires,session_id) ",
+            "INSERT INTO spans (trace_id,id,parent,name,kind,start,end,failed,input,output,source,content,expires,session_id,graph) ",
         );
         query.push_values(&job.rows, |mut b, s| {
             b.push_bind(&s.trace_id)
@@ -117,7 +124,8 @@ async fn commit(db: &SqlitePool, batch: &[Write]) -> sqlx::Result<()> {
                 .push_bind(&s.source)
                 .push_bind(&s.content)
                 .push_bind(s.expires)
-                .push_bind(&s.session_id);
+                .push_bind(&s.session_id)
+                .push_bind(&s.graph);
         });
         query.push(" ON CONFLICT(trace_id,id) DO NOTHING");
         query.build().persistent(false).execute(&mut *tx).await?;
@@ -170,7 +178,7 @@ pub async fn detail(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<Span>>, StatusCode> {
     sqlx::query_as(
-        "SELECT trace_id,id,parent,name,kind,start,end,failed,input,output,source,session_id,
+        "SELECT trace_id,id,parent,name,kind,start,end,failed,input,output,source,session_id,graph,
         CASE WHEN expires>unixepoch() THEN content END AS content,
         CASE WHEN expires>unixepoch() THEN expires END AS expires
         FROM spans WHERE trace_id=? ORDER BY start, id LIMIT 2000",

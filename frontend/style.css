@@ -75,6 +75,18 @@ code { text-align: right }
 .workspace .history { grid-column: 2 / -1 }
 .demo { background: #116c65; color: white; width: auto; padding: 10px 16px; margin: 0; font-weight: 600; font-size: 14px }
 .demo:disabled { opacity: .6 }
+.event-summary, .changes div { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 12px 0; font-size: 14px }
+.event-summary select { width: auto; margin: 0 }
+.event-list { max-height: 54vh; overflow: auto }
+.event { display: grid; grid-template-columns: 26% 36% 1fr; align-items: center; font-size: 14px; gap: 6px; margin: 4px 0; border-color: transparent; border-left: 3px solid #aabacc; padding: 10px; color: #17263c; overflow-wrap: anywhere }
+.event code { text-align: left; color: #526980; font-size: 12px }
+.event:hover { background: #f4f7fa }
+.event.checkpoint { border-left-color: #8055bd }
+.event.update, .event.resume { border-left-color: #139987 }
+.event.failed { border-left-color: #be3646 }
+.event.interrupt, .event.paused { border-left-color: #ae6207; color: #8e5109 }
+.changes div { border-top: 1px solid #dce4ed }
+.changes code { color: #116c65 }
 .turn { border-top: 1px solid #dce4ed; padding: 12px 0 }
 .turn h3 { margin: 0 }
 .workspace .inspector { margin: 0; background: white; max-height: 75vh }

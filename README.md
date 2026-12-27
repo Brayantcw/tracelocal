@@ -119,6 +119,55 @@ With the release binary, booking extra, Playwright and Chrome installed,
 `.venv/bin/python tests/booking_demo.py` runs the example against an isolated
 database and captures screenshots in `target/screenshots/booking/`.
 
+## LangGraph event debugger
+
+Open **Sessions → Booking agent → LangGraph** on a new booking demo.
+On the first trace, choose **Tasks & interrupts** to see the pause at
+`Await confirmation`. The example calls LangGraph `interrupt()` and waits
+for another input. The scripted demo supplies `Confirm` automatically;
+in interactive mode the user supplies it. On the second trace, choose
+**State & checkpoints → Confirm table** to see `pending: object → null`.
+Click a checkpoint to compare field types with the previous checkpoint
+in the same graph scope. A write with the same type does not establish
+whether a value changed. The dashboard cannot resume or replay operations.
+
+Install `uv pip install -e 'sdk/python[langgraph]'` for an existing
+LangGraph 1.1+ graph. Start the collector with `--allow-fields pending,result`
+and `--allow-names "Booking agent,Confirm table"` (adapt both lists to
+your graph). No state fields are accepted by default. The macOS launcher
+approves the booking demo's `message,pending,result,reply` field names.
+
+```python
+from uuid import uuid4
+from tracelocal import Client
+from tracelocal.langgraph import stream
+
+session = uuid4()
+config = {"configurable": {"thread_id": str(session)}, "run_name": "Booking agent"}
+with Client(session_id=session, names=["Booking agent", "Confirm table"]) as client:
+    for part in stream(graph, inputs, client=client, config=config,
+                       fields=["pending", "result"]):
+        # Handle the original v2 stream part in your application.
+        pass
+```
+
+Use `async for` with `astream` for asynchronous graphs. The adapter installs
+its own callback; don't add `TraceLocalCallback` again. It yields the original
+parts locally and separately sends metadata to the collector. Checkpoints
+require a checkpointer. Subgraphs use numeric scopes rather than raw IDs.
+The timeline reports observed task lifecycle, checkpoint steps, first chunk
+and message chunk counts (not token counts), state field types, writes and
+interrupt/resume markers. Events are child spans with `graph` metadata;
+they share the 2,000-record trace limit and are excluded from the normal
+waterfall and graph. The dashboard polls every two seconds.
+
+Graph event metadata contains only the intersection of SDK and server
+field allowlists, not state values, stream text or interrupt payloads.
+Separate opt-in redacted conversation capture still applies to normal
+messages and tools, including a configured `agent_input` and string replies
+when resuming. The example's in-memory checkpointer belongs to the agent,
+not TraceLocal; its state disappears when the Python process exits.
+
 ## Graph and sessions
 
 Open **Sessions → Create demo session** for an offline two-turn calculator

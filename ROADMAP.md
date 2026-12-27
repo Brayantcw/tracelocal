@@ -1,6 +1,6 @@
 # TraceLocal: project status and roadmap
 
-Snapshot: 2026-12-27. Phase 2 graph, sessions and three-panel debugging are implemented.
+Snapshot: 2026-12-27. Phase 3 metadata-only LangGraph debugging is implemented.
 See [README.md](README.md) for build, launch, instrumentation and test commands.
 
 ## Purpose
@@ -24,6 +24,7 @@ inference local or disable a provider's own telemetry.
 | CLI setup | Copilot CLI and Claude Code launch commands, collector probe, last receipt time and distinct trace counts | Session-specific configuration without editing user settings |
 | Debugger phase 1 | Simplified execution tree, waterfall, span inspector, conversation, tool arguments/results and expandable JSON | Connect messages to their execution spans; show internal operations on demand |
 | Debugger phase 2 | React Flow graph, collapsible branches, linked inspector, grouped sessions, multi-turn history and offline demo | Follow a conversation across traces, then drill into a specific operation |
+| Debugger phase 3 | Native sync/async LangGraph v2 adapter, task and checkpoint timeline, state schema comparison, nested scopes, message chunk counts and interrupt/resume markers | Inspect graph execution without persisting checkpoint values or replaying tools |
 
 The Explorer shows the latest 100 traces and up to 2,000 spans per trace.
 Summary metrics use that recent window, not all-time traffic. Provider
@@ -62,8 +63,9 @@ API server.
   a real two-turn StateGraph, an in-memory checkpointer and simulated
   availability/reservation tools. SDK tracing works without a proxy.
 - **Python:** sync/async nesting, LangChain runnables, callback messages,
-  tool results and privacy checks exercised. Full LangGraph state inspection,
-  streaming and replay require deeper framework integration.
+  tool results and privacy checks exercised. The booking demo interrupts
+  before reservation and resumes in a second trace. Full state inspection
+  and replay are intentionally outside the metadata-only scope.
 - **Performance:** an early release build handled 100,000 synthetic spans
   in 0.281 s (about 355,500 spans/s, batch p95 8.8 ms). Four HTTP clients
   sent 500 spans per request to a fresh database. This was a short burst
@@ -83,11 +85,10 @@ API server.
    relationships. Add explicit handoffs, loop and retry detection, critical
    paths, session pagination and projects with environments, agent versions
    and trace comparison. Validate session grouping with more live exporters.
-3. **Phase 3: LangGraph debugging.** Add a native adapter for message
-   streams, node updates, task lifecycle, subgraphs, interrupts and checkpoints.
-   Design state diffs and time travel with explicit privacy controls.
-   Replay requires runnable code and checkpoints, not just OTLP spans;
-   avoid repeating side effects by default.
+3. **Phase 3 follow-ups.** Correlate concurrent tasks of the same node,
+   add navigation between resumed traces and profile high-volume streams.
+   Time travel would require a separate privacy and side-effect design;
+   the collector does not hold runnable checkpoints.
 4. **Phase 4: local model gateway.** Optional loopback streaming proxy on
    4320 for Ollama (11434) and LM Studio (1234) via OpenAI-compatible APIs.
    Preserve streaming, measure first token and throughput, and avoid logging

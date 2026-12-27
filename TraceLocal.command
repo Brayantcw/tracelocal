@@ -10,7 +10,7 @@ fi
 url=http://127.0.0.1:4318
 export TRACELOCAL_KEY="${TRACELOCAL_KEY:-$(openssl rand -hex 24)}"
 export TRACELOCAL_LAUNCH_CODE="$(openssl rand -hex 32)"
-"$binary" --allow-names "research,lookup,summarize,Booking agent,Find table,Confirm table,Read request,Check availability,Reserve table,Write reply,Local Qwen" &
+"$binary" --allow-names "research,lookup,summarize,Booking agent,Find table,Confirm table,Read request,Check availability,Reserve table,Write reply,Local Qwen,Await confirmation" --allow-fields "message,pending,result,reply" &
 server=$!
 launch_code=$TRACELOCAL_LAUNCH_CODE
 demo_key=$TRACELOCAL_KEY
