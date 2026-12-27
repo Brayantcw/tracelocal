@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Graph } from "./Graph";
 import type { Policy } from "./Access";
@@ -90,14 +90,16 @@ function Debugger({ trace, spans, initial }: { trace: Trace; spans: Span[]; init
   const [all, setAll] = useState(false);
   const [eventId, setEventId] = useState("");
   const [eventFilter, setEventFilter] = useState("all");
-  const events = spans.filter((s): s is EventSpan => !!s.graph).sort((a,b) => a.graph.sequence - b.graph.sequence);
+  const events = useMemo(() => spans.filter((s): s is EventSpan => !!s.graph).sort((a,b) => a.graph.sequence - b.graph.sequence), [spans]);
   const matching = filteredEvents(events, eventFilter);
   const event = matching.find(s => s.id === eventId) ?? matching[0];
-  const full = tree(spans.filter(s => !s.graph));
-  const simple = full.filter(([s]) => s.failed || s.content || !s.parent ||
-    (s.kind && s.kind !== "other" && !(s.kind === "chain" && s.name === "operation")));
+  const full = useMemo(() => tree(spans.filter(s => !s.graph)), [spans]);
+  const simple = useMemo(() => full.filter(([s]) => s.failed || s.content || !s.parent ||
+    (s.kind && s.kind !== "other" && !(s.kind === "chain" && s.name === "operation"))), [full]);
   const ordered = all || !simple.length ? full : simple;
-  const focus = ordered.find(([s]) => s.id === active)?.[0] ?? ordered[0]?.[0];
+  const index = Math.max(0, ordered.findIndex(([s]) => s.id === active));
+  const offset = Math.floor(index / 100) * 100;
+  const focus = ordered[index]?.[0];
   const percent = (t: number) => `${100 * t / Math.max(1, trace.end - trace.start)}%`;
   return <><article>
     <small>EXECUTION · {trace.trace_id}</small>
@@ -115,8 +117,13 @@ function Debugger({ trace, spans, initial }: { trace: Trace; spans: Span[]; init
       : <>
     {simple.length > 0 && simple.length < full.length && <label><input type="checkbox" checked={all} onChange={e => setAll(e.target.checked)} /> Show {full.length - simple.length} internal spans</label>}
     {tab === "Graph" ? (ordered.length > 0 && <Graph key={String(all)} ordered={ordered} active={focus.id} inspect={setActive} />) : <>
+    {ordered.length > 100 && <div className="tabs">
+      <button disabled={!offset} onClick={() => setActive(ordered[offset-100][0].id)}>Previous</button>
+      <small>{offset+1}–{Math.min(offset+100, ordered.length)} of {ordered.length}</small>
+      <button disabled={offset+100 >= ordered.length} onClick={() => setActive(ordered[offset+100][0].id)}>Next</button>
+    </div>}
     <div className="labels"><span>Operation</span><span>Timeline</span><span>Duration</span></div>
-    {ordered.map(([s, depth]) =>
+    {ordered.slice(offset, offset+100).map(([s, depth]) =>
       <button className="row" key={s.id} onClick={() => setActive(s.id)} aria-pressed={focus === s}>
         <span style={{paddingLeft: Math.min(depth, 5) * 8}}>
           <strong className={s.failed ? "error" : ""}>{depth > 0 && "↳ "}{s.name}{s.failed && " · failed"}</strong>
@@ -190,6 +197,7 @@ function App() {
     `${t.name} ${t.trace_id}`.toLowerCase().includes(filter.trim().toLowerCase())));
   const visible = traces.filter(matches);
   const current = visible.find(t => t.trace_id === selected) ?? visible[0];
+  const currentSpans = useMemo(() => spans.filter(s => s.trace_id === current?.trace_id), [spans, current?.trace_id]);
   async function signIn(admin?: string) {
       setConnecting(true);
       try {
@@ -220,14 +228,16 @@ function App() {
   }
   useEffect(() => {
     if (!key) return;
-    const controller = new AbortController();
-    const signal = controller.signal;
+    let controller: AbortController | undefined;
     let timer: number;
-    async function read(path = "") {
+    let signature = "";
+    let detailVersion = "";
+    let expiry = 0;
+    async function read(path: string, signal: AbortSignal) {
       const response = await fetch("/api/v1/" + path, {
         signal, headers: {"x-tracelocal-key": key}, cache: "no-store"
       });
-      if (response.status === 401) {
+      if (!signal.aborted && response.status === 401) {
         sessionStorage.removeItem(sessionName);
         setKey("");
         setPolicy(undefined);
@@ -243,43 +253,74 @@ function App() {
       return response.json();
     }
     async function refresh() {
+      if (document.hidden) return;
+      controller = new AbortController();
+      const signal = controller.signal;
       try {
         if (!policy) {
-          const settings = await read("access");
+          const settings = await read("access", signal);
           if (!signal.aborted) setPolicy(settings);
           return;
         }
         if (page === "Analytics") {
-          const data = await read(`analytics?hours=${hours}&source=${analyticsSource}`);
+          const data = await read(`analytics?hours=${hours}&source=${analyticsSource}`,signal);
           if (!signal.aborted) setReport(data);
         } else if (page === "Gateway") {
-          const data = await read("gateway");
+          const data = await read("gateway", signal);
           if (!signal.aborted) setGateway(data);
         } else if (page === "Integrations") {
-          const stats = await read("integrations");
+          const stats = await read("integrations", signal);
           if (!signal.aborted) setActivity(stats);
         } else {
-          const list: Session[] = sessions ? await read("sessions") : [];
+          const list: Session[] = sessions ? await read("sessions", signal) : [];
           const sid = list.find(g => g.session_id === session)?.session_id ?? list[0]?.session_id;
-          const runs: Trace[] = sessions ? (sid ? await read("sessions/" + sid) : []) : await read("traces");
+          const runs: Trace[] = sessions ? (sid ? await read("sessions/" + sid, signal) : []) : await read("traces", signal);
+          const next = JSON.stringify([runs,list]);
+          if (signal.aborted) return;
           const results = runs.filter(matches);
-          const id = results.find(t => t.trace_id === selected)?.trace_id ?? results[0]?.trace_id;
-          const detail = sessions && chat && sid ? await read(`sessions/${sid}/history`) : id ? await read("traces/" + id) : [];
-          for (const span of detail) if (span.content) span.content = JSON.parse(span.content);
-          if (!signal.aborted) {
+          const run = results.find(t => t.trace_id === selected) ?? results[0];
+          const history = sessions && chat && sid;
+          const version = JSON.stringify(history ? runs : run ?? null);
+          if (version !== detailVersion || Date.now() >= expiry) {
+            const detail = history ? await read(`sessions/${sid}/history`,signal)
+              : run ? await read("traces/" + run.trace_id,signal) : [];
+            if (signal.aborted) return;
+            expiry = Infinity;
+            for (const span of detail) if (span.content) {
+              expiry = Math.min(expiry,span.expires * 1000);
+              span.content = JSON.parse(span.content);
+            }
+            detailVersion = version;
+            setSpans(detail);
+          }
+          if (next !== signature) {
+            signature = next;
             setGroups(list);
             setTraces(runs);
-            setSpans(detail);
           }
         }
         if (!signal.aborted) setError("");
       } catch (e) {
-        if (!signal.aborted) { setSpans([]); setError((e as Error).message); }
+        if (!signal.aborted) { detailVersion = ""; expiry = 0; setSpans([]); setError((e as Error).message); }
       }
-      if (!signal.aborted) timer = window.setTimeout(refresh, page === "Analytics" ? 30000 : 2000);
+      if (!signal.aborted) timer = window.setTimeout(refresh, Math.min(page === "Analytics" ? 30000 : 2000, expiry ? Math.max(250,expiry-Date.now()) : Infinity));
     }
+    function stop() {
+      controller?.abort();
+      clearTimeout(timer);
+    }
+    function visibility() {
+      stop();
+      if (document.hidden) {
+        detailVersion = "";
+        setSpans([]);
+      } else {
+        refresh();
+      }
+    }
+    document.addEventListener("visibilitychange", visibility);
     refresh();
-    return () => { controller.abort(); clearTimeout(timer); };
+    return () => { stop(); document.removeEventListener("visibilitychange",visibility); };
   }, [key, selected, failedOnly, filter, page, source, session, chat, hours, analyticsSource, policy]);
   function openTrace(id: string, span = "") {
     setChat(false);
@@ -365,7 +406,7 @@ function App() {
       {sessions && chat ? <article className="history"><h2>Session history</h2>
         <small>Latest 200 retained spans across the latest 100 traces · Select a span to open its graph</small>
         <Conversation turns={traces} spans={spans} inspect={(span, trace) => openTrace(trace, span)} />
-      </article> : current ? <Debugger key={current.trace_id} initial={initial} trace={current} spans={spans.filter(s => s.trace_id === current.trace_id)} />
+      </article> : current ? <Debugger key={current.trace_id} initial={initial} trace={current} spans={currentSpans} />
         : sessions ? <article className="history"><h2>No session traces yet</h2><p>Start a new CLI session from Integrations or pass a UUID as session_id to the Python client. Ungrouped traces stay in Explorer.</p></article>
         : traces.length ? <article><h2>No matching traces</h2><p>Clear the search or change the failure filter.</p></article>
         : <article><h2>Waiting for traces</h2><p>Run the Python example or send OTLP to this server. Refreshes every two seconds.</p></article>}

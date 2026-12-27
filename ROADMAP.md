@@ -1,6 +1,6 @@
 # TraceLocal: project status and roadmap
 
-Snapshot: 2026-12-27. Phase 5 historical analytics is implemented.
+Snapshot: 2026-12-27. Phase 5.5 reliability and performance work is implemented.
 See [README.md](README.md) for build, launch, instrumentation and test commands.
 
 ## Purpose
@@ -27,6 +27,7 @@ inference local or disable a provider's own telemetry.
 | Debugger phase 3 | Native sync/async LangGraph v2 adapter, task and checkpoint timeline, state schema comparison, nested scopes, message chunk counts and interrupt/resume markers | Inspect graph execution without persisting checkpoint values or replaying tools |
 | Gateway phase 4 | Optional OpenAI-compatible loopback gateway, SSE forwarding, model metrics and Explorer links | Observe Ollama and LM Studio requests without a tracing SDK or stored bodies |
 | Analytics phase 5 | Rolling 1h/24h/7d/30d reports, source filters, interactive trends, latency percentiles, model and tool comparisons, browser-local rates | Analyze history beyond the latest 100 traces without duplicating parent token totals |
+| Reliability phase 5.5 | Keep-alive SDK exporter, micro-batches, bounded waits and retries, loss counters, supervised listeners and write draining, report caching, visibility-aware polling and paged timelines | Reduce burst losses and redundant work without a separate broker |
 
 The Explorer shows the latest 100 traces and up to 2,000 spans per trace.
 Summary metrics use that recent window, not all-time traffic. Provider
@@ -73,6 +74,13 @@ API server.
   sent 500 spans per request to a fresh database. This was a short burst
   before later features, not a sustained guarantee or current baseline.
   Re-run `tests/throughput.py` before making performance claims.
+- **Phase 5.5 measurements:** a disposable 20,000-span tight SDK loop
+  dropped 9,718 before and zero after. Producer time increased from 109 ms
+  to 515 ms under backpressure; draining the remaining queue took 230 ms.
+  On 20,000 stored traces, the first analytics read fell from 71 ms to
+  52 ms, repeated reads to under 0.2 ms. Separate 100k collector bursts
+  measured 308k before and 303k after (8.9 and 9.2 ms batch p95). These
+  are short single-machine observations, not sustained capacity guarantees.
 - **Iteration workflow:** build, open in Chrome, capture and inspect desktop
   and mobile screens using `tests/screenshots.py`, then check interaction,
   redaction, migration and expiration behavior. Save captures outside Git.

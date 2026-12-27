@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Background, Controls, ReactFlow, type Edge, type Node } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import type { Span } from "./src";
@@ -40,7 +40,8 @@ export function Graph({ ordered, active, inspect }: {
 }) {
   const [folded, setFolded] = useState(new Set<string>());
   const edges: Edge[] = [];
-  const nodes: Node[] = layout(ordered, folded).map(({span, children, x, depth}) => {
+  const branches = useMemo(() => layout(ordered, folded), [ordered, folded]);
+  const nodes: Node[] = branches.map(({span, children, x, depth}) => {
     const collapsed = folded.has(span.id);
     if (!collapsed) for (const child of children) {
       edges.push({ id: child.span.id, source: span.id, target: child.span.id,

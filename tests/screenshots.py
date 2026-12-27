@@ -77,6 +77,24 @@ def capture(output, executable, gateway=False):
                         pass
             assert not client.dropped
             page.locator("article").get_by_text("summarize", exact=False).first.wait_for()
+            requests = []
+            page.on("request", lambda r: requests.append(r.url))
+            page.wait_for_timeout(2250)
+            assert url + "/api/v1/traces" in requests
+            assert not any("/api/v1/traces/" in path for path in requests)
+            page.evaluate("""() => {
+              Object.defineProperty(document, 'hidden', {configurable: true, value: true});
+              document.dispatchEvent(new Event('visibilitychange'));
+            }""")
+            requests.clear()
+            page.wait_for_timeout(2250)
+            assert not requests
+            page.evaluate("""() => {
+              delete document.hidden;
+              document.dispatchEvent(new Event('visibilitychange'));
+            }""")
+            page.locator(".step").filter(has_text="summarize").wait_for()
+            assert any("/api/v1/traces/" in path for path in requests)
             page.locator(".step").filter(has_text="summarize").click()
             page.locator(".inspector strong").get_by_text("summarize").wait_for()
             page.get_by_label("Collapse review").click()
@@ -202,6 +220,23 @@ def capture(output, executable, gateway=False):
                 page.screenshot(path=output / f"{name}.png")
             page.get_by_label("Time range").select_option("1")
             page.locator(".metrics dd").first.get_by_text("24", exact=True).wait_for()
+            with Client(port=int(url.split(":")[-1]), names=names) as client:
+                with client.span("research", "AGENT"):
+                    for _ in range(205):
+                        with client.span("lookup", "TOOL"):
+                            pass
+            page.set_viewport_size({"width": 1360, "height": 900})
+            page.get_by_text("Explorer", exact=True).click()
+            page.get_by_label("Source", exact=True).select_option("other")
+            page.get_by_text("206 spans", exact=False).first.wait_for()
+            page.get_by_text("Execution", exact=True).click()
+            assert page.locator(".row").count() == 100
+            page.get_by_text("Next", exact=True).click()
+            page.get_by_text("Next", exact=True).click()
+            assert page.locator(".row").count() == 6
+            page.get_by_text("Previous", exact=True).click()
+            assert page.locator(".row").first.get_attribute("aria-pressed") == "true"
+            page.screenshot(path=output / "timeline.png")
             server.terminate()
             server.wait(timeout=5)
             server.stdout.close()

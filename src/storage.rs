@@ -168,15 +168,22 @@ async fn cleanup(db: &SqlitePool, days: u32) -> sqlx::Result<()> {
     tx.commit().await
 }
 
-pub async fn expire(db: SqlitePool, days: u32) {
-    scheduled_cleanup(db, days, std::time::Duration::from_secs(60)).await;
+pub async fn expire(db: SqlitePool, days: u32, cache: crate::analytics::Cache) {
+    scheduled_cleanup(db, days, std::time::Duration::from_secs(60), cache).await;
 }
 
-async fn scheduled_cleanup(db: SqlitePool, days: u32, interval: std::time::Duration) {
+async fn scheduled_cleanup(
+    db: SqlitePool,
+    days: u32,
+    interval: std::time::Duration,
+    cache: crate::analytics::Cache,
+) {
     loop {
         tokio::time::sleep(interval).await;
         if cleanup(&db, days).await.is_err() {
             eprintln!("Retention cleanup failed; retrying in one minute");
+        } else {
+            cache.invalidate();
         }
     }
 }
@@ -196,6 +203,7 @@ async fn scheduled_retention_keeps_recent_metadata_and_updates_counts() {
         db.clone(),
         30,
         std::time::Duration::from_millis(10),
+        crate::analytics::Cache::default(),
     ));
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         while sqlx::query_scalar::<_, i64>("SELECT count(*) FROM traces")
@@ -294,10 +302,24 @@ async fn commit(db: &SqlitePool, batch: &[Write]) -> sqlx::Result<()> {
     tx.commit().await
 }
 
-pub async fn writer(db: SqlitePool, mut jobs: mpsc::Receiver<Write>) {
+pub async fn writer(
+    db: SqlitePool,
+    mut jobs: mpsc::Receiver<Write>,
+    drain: tokio_util::sync::CancellationToken,
+    cache: crate::analytics::Cache,
+) {
     let mut batch = Vec::new();
-    while jobs.recv_many(&mut batch, 8).await != 0 {
+    loop {
+        tokio::select! {
+            _ = drain.cancelled(), if !jobs.is_closed() => { jobs.close(); continue; }
+            n = jobs.recv_many(&mut batch,8) => if n == 0 { break; },
+        }
         let ok = commit(&db, &batch).await.is_ok();
+        if ok {
+            cache.invalidate();
+        } else {
+            eprintln!("Failed to commit trace batch");
+        }
         for job in batch.drain(..) {
             let _ = job.done.send(ok);
         }

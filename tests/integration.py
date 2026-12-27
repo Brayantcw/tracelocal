@@ -54,6 +54,7 @@ class Integration(unittest.TestCase):
             *options,
         ], stdout=subprocess.DEVNULL, env={**os.environ, "TRACELOCAL_READ_KEY":self.read_key,
                                           "TRACELOCAL_ADMIN_KEY":self.admin})
+        self.server = server
         self.addCleanup(server.wait, 5)
         self.addCleanup(server.terminate)
         for _ in range(100):
@@ -134,6 +135,7 @@ class Integration(unittest.TestCase):
             self.assertEqual(self.request("/v1/traces", body)[0], 200)
         report = json.loads(self.request(path + "?source=copilot")[1])
         total = report["summary"]
+        self.assertEqual(json.loads(self.request(path + "?source=copilot")[1]), report)
         self.assertEqual((total["traces"], total["failures"]), (120, 10))
         self.assertEqual((total["p50"], total["p95"], total["p99"]), (60, 114, 119))
         self.assertEqual((total["input"], total["output"]), (72600, 2400))
@@ -148,6 +150,37 @@ class Integration(unittest.TestCase):
         report = json.loads(self.request(path + "?source=other")[1])
         self.assertIsNone(report["operations"][0]["label"])
         self.assertNotIn(MARKER, str(report))
+        self.assertEqual(json.loads(self.request(path)[1])["summary"]["traces"], 121)
+
+    def test_sigterm_waits_for_active_export(self):
+        body = analytics_samples()
+        conn = http.client.HTTPConnection("127.0.0.1", self.http, timeout=4)
+        self.addCleanup(conn.close)
+        conn.putrequest("POST", "/v1/traces")
+        conn.putheader("x-tracelocal-key", self.key)
+        conn.putheader("Content-Length", str(len(body)))
+        conn.putheader("Expect", "100-continue")
+        conn.endheaders()
+        # Wait for HTTP to accept the request before initiating shutdown.
+        self.assertIn(b"100 Continue", conn.sock.recv(1024))
+        self.server.terminate()
+        time.sleep(.08)
+        conn.send(body)
+        with conn.getresponse() as response:
+            self.assertEqual(response.status, 200)
+            response.read()
+        conn.close()
+        self.assertEqual(self.server.wait(timeout=5), 0)
+        db = sqlite3.connect(self.directory / "db")
+        self.assertEqual(db.execute("SELECT count(*) FROM spans").fetchone()[0], 240)
+        db.close()
+
+    def test_grpc_bind_failure_prevents_readiness(self):
+        run = subprocess.run(["target/debug/tracelocal", "--db", str(self.directory / "unused"),
+                              "--http-port", "0", "--grpc-port", str(self.grpc)],
+                             capture_output=True, timeout=4)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertNotIn(b"TraceLocal http", run.stdout)
 
     def test_graph_metadata_and_interrupt(self):
         class State(TypedDict, total=False):

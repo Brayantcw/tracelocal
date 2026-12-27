@@ -24,6 +24,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{net::TcpListener, sync::mpsc};
+use tokio_stream::wrappers::TcpListenerStream;
+use tokio_util::sync::CancellationToken;
 
 type LaunchCodes = Arc<Mutex<Vec<(String, Instant)>>>;
 
@@ -50,7 +52,11 @@ fn launch_codes_expire_and_are_single_use() {
 }
 
 #[cfg(unix)]
-fn listen_for_reopen(directory: &std::path::Path, codes: LaunchCodes) -> std::io::Result<()> {
+fn listen_for_reopen(
+    directory: &std::path::Path,
+    codes: LaunchCodes,
+    stop: CancellationToken,
+) -> std::io::Result<()> {
     use std::os::unix::fs::FileTypeExt;
     let path = directory.join("open.sock");
     // The main TCP listener is already bound, so a leftover socket is stale.
@@ -75,7 +81,11 @@ fn listen_for_reopen(directory: &std::path::Path, codes: LaunchCodes) -> std::io
         }),
     );
     tokio::spawn(async move {
-        if axum::serve(listener, app).await.is_err() {
+        if axum::serve(listener, app)
+            .with_graceful_shutdown(stop.cancelled_owned())
+            .await
+            .is_err()
+        {
             eprintln!("Dashboard reopen listener stopped");
         }
     });
@@ -132,6 +142,22 @@ async fn ui(uri: axum::http::Uri) -> Result<Response, StatusCode> {
         .body(Body::from(asset.data.into_owned())).unwrap())
 }
 
+async fn shutdown_signal() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut terminate = signal(SignalKind::terminate())?;
+        let mut hangup = signal(SignalKind::hangup())?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result,
+            _ = terminate.recv() => Ok(()),
+            _ = hangup.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let opts = Options::parse();
@@ -168,10 +194,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     let http = TcpListener::bind(("127.0.0.1", opts.http_port)).await?;
-    let db = storage::open(&path, opts.retention_days).await?;
-    tokio::spawn(storage::expire(db.clone(), opts.retention_days));
+    let grpc_listener = TcpListener::bind(("127.0.0.1", opts.grpc_port)).await?;
+    let stop = CancellationToken::new();
+    let drain = CancellationToken::new();
     let (sender, receiver) = mpsc::channel(32);
-    tokio::spawn(storage::writer(db.clone(), receiver));
     let collector = ingest::Collector {
         models: Arc::new(opts.allow_models.iter().cloned().collect()),
         capture_enabled: opts.allow_redacted,
@@ -188,10 +214,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(|code| (code, Instant::now() + Duration::from_secs(60)))
             .collect(),
     ));
-    #[cfg(unix)]
-    if desktop && !codes.lock().unwrap().is_empty() {
-        listen_for_reopen(path.parent().unwrap(), codes.clone())?;
-    }
     let http_access = access.clone();
     let gateway = if let Some(port) = opts.gateway_port {
         let listener = TcpListener::bind(("127.0.0.1", port)).await?;
@@ -209,6 +231,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let gateway_port = gateway
         .as_ref()
         .map(|(listener, _)| listener.local_addr().unwrap().port());
+    let db = storage::open(&path, opts.retention_days).await?;
+    #[cfg(unix)]
+    if desktop && !codes.lock().unwrap().is_empty() {
+        listen_for_reopen(path.parent().unwrap(), codes.clone(), stop.clone())?;
+    }
+    let cache = analytics::Cache::default();
+    let mut cleanup = tokio::spawn(storage::expire(
+        db.clone(),
+        opts.retention_days,
+        cache.clone(),
+    ));
+    let mut writer = tokio::spawn(storage::writer(
+        db.clone(),
+        receiver,
+        drain.clone(),
+        cache.clone(),
+    ));
     let app = Router::new()
         .route("/api/v1/access", get(access::policy))
         .route(
@@ -222,6 +261,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_state(collector.clone())
         .route("/api/v1/traces", get(storage::recent))
         .route("/api/v1/analytics", get(analytics::report))
+        .layer(axum::Extension(cache))
         .route("/api/v1/sessions", get(storage::sessions))
         .route("/api/v1/sessions/{id}", get(storage::turns))
         .route("/api/v1/sessions/{id}/history", get(storage::history))
@@ -229,7 +269,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/gateway", get(storage::gateway))
         .layer(axum::Extension(gateway_port))
         .route("/api/v1/traces/{id}", get(storage::detail))
-        .with_state(db)
+        .with_state(db.clone())
         .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
         .route_layer(middleware::from_fn(move |r: Request, next: Next| {
             let authorized = {
@@ -298,22 +338,58 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Err(tonic::Status::unauthenticated("missing or invalid key"))
         }
     });
-    println!(
-        "TraceLocal http://{} | {}",
-        http.local_addr()?,
-        path.display()
-    );
-    tokio::select! {
-        result = async move {
-            if let Some((listener, router)) = gateway {
-                axum::serve(listener, router).await
-            } else {
-                std::future::pending().await
-            }
-        } => result?,
-        result = axum::serve(http, app) => result?,
-        result = tonic::transport::Server::builder().add_service(grpc).serve(([127,0,0,1], opts.grpc_port).into()) => result?,
-        _ = tokio::signal::ctrl_c() => {}
+    let address = http.local_addr()?;
+    let mut servers = tokio::task::JoinSet::new();
+    if let Some((listener, router)) = gateway {
+        let signal = stop.clone().cancelled_owned();
+        servers.spawn(async move {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(signal)
+                .await
+        });
+    }
+    let signal = stop.clone().cancelled_owned();
+    servers.spawn(async move { axum::serve(http, app).with_graceful_shutdown(signal).await });
+    let signal = stop.clone().cancelled_owned();
+    servers.spawn(async move {
+        tonic::transport::Server::builder()
+            .add_service(grpc)
+            .serve_with_incoming_shutdown(TcpListenerStream::new(grpc_listener), signal)
+            .await
+            .map_err(std::io::Error::other)
+    });
+    println!("TraceLocal http://{} | {}", address, path.display());
+    let mut writer_stopped = false;
+    let result = tokio::select! {
+        result = shutdown_signal() => result,
+        result = servers.join_next() => Err(std::io::Error::other(format!("Listener stopped: {result:?}"))),
+        result = &mut writer => {
+            writer_stopped = true;
+            Err(std::io::Error::other(format!("Writer stopped: {result:?}")))
+        },
+        result = &mut cleanup => Err(std::io::Error::other(format!("Cleanup stopped: {result:?}"))),
+    };
+    stop.cancel();
+    cleanup.abort();
+    let finish = async {
+        while let Some(server) = servers.join_next().await {
+            server.map_err(std::io::Error::other)??;
+        }
+        Ok::<_, std::io::Error>(())
+    };
+    let listeners = tokio::time::timeout(Duration::from_secs(10), finish).await;
+    if listeners.is_err() {
+        eprintln!("Closing long-running requests after 10 seconds");
+        servers.shutdown().await;
+    }
+    drain.cancel();
+    if !writer_stopped {
+        writer.await?;
+    }
+    db.close().await;
+    result?;
+    if let Ok(finished) = listeners {
+        finished?;
     }
     Ok(())
 }

@@ -423,8 +423,41 @@ print(client.dropped)
 Use static, non-sensitive names, approved both in `Client(names=...)` and
 the server's `--allow-names` list. Other names become `operation`.
 The client supports regular functions and coroutines, not streaming generators.
-The context manager flushes the bounded background queue. Failed or overflowing
-exports increment `dropped`; the SDK does not retry.
+The context manager flushes the bounded background queue and waits for
+delivery attempts to finish. Use `client.stats` to inspect `sent`, `queued`,
+`batches`, `retries`, `dropped` and `reasons` (`queue_full`, `closed`,
+`transport` or `http_<status>`). These counters are local to the client
+and contain no request bodies. A missing acknowledgment does not prove the
+server didn't commit a batch.
+
+### Performance and reliability
+
+The SDK reuses one HTTP connection and batches up to 512 metadata spans or
+96 redacted spans. Defaults are `batch_delay_ms=10`, `queue_wait_ms=25`
+and `retries=2`. A full queue can briefly block the producer; set
+`queue_wait_ms=0` for nonblocking operation. After an overflow or failed
+export the producer skips waiting until the next acknowledgment. The queues
+still hold at most 4,096 metadata or 512 redacted spans. This is not a
+durable spool: sustained overload or process termination can lose data.
+
+Transport failures and HTTP 408, 429, 500, 502, 503 and 504 reuse the
+same serialized batch and IDs with exponential backoff starting at 50 ms.
+Other rejections, including bad credentials, are not retried. Waits can
+be set to 0–1,000 ms and retries to 0–5. A stalled collector can delay
+`close()` while queued batches finish their retries.
+
+The server binds HTTP, gRPC and the optional gateway before reporting ready.
+On Ctrl+C or Unix TERM/HUP it stops accepting connections, allows active
+requests up to 10 seconds, then closes the write queue and drains accepted
+batches before closing SQLite. Clients should finish exports before stopping
+the collector. The launcher waits for shutdown.
+
+The browser pauses polling when hidden and refreshes when visible again.
+Trace details are reused until their summary changes or content expires.
+Execution timelines show up to 100 rows per page. Analytics caches aggregate
+reports for up to 30 seconds per range and source, invalidating on writes and
+retention cleanup. Exact percentile computation uses memory proportional to
+the trace count in the selected window; no raw messages enter the cache.
 
 For a LangChain runnable or a LangGraph graph using LangChain callbacks:
 
@@ -462,10 +495,16 @@ other tracing integrations. Disable any cloud tracing separately.
 uv pip install -e 'sdk/python[test]'
 cargo build --locked
 .venv/bin/python tests/integration.py
+.venv/bin/python tests/exporter.py
+.venv/bin/python tests/gateway.py
+cargo build --release --locked
+.venv/bin/python tests/sdk_burst.py
 .venv/bin/python tests/throughput.py
 ```
 
-The benchmark starts the release executable with a temporary database and
+`sdk_burst.py` measures 20,000 single-span SDK traces against a disposable
+release server, including producer time, queue drain and three analytics reads.
+`throughput.py` starts the release executable with a temporary database and
 four concurrent HTTP clients. It sends 200 batches of 500 synthetic spans,
 then checks the stored span and trace counts. It measures a short burst, not
 steady-state performance, live dashboard load, or SDK overhead.

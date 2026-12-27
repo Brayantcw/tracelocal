@@ -44,7 +44,11 @@ demo_key=${TRACELOCAL_KEY:-}
 capture_key=${TRACELOCAL_CAPTURE_KEY:-}
 gateway_key=${TRACELOCAL_GATEWAY_KEY:-}
 unset TRACELOCAL_LAUNCH_CODE TRACELOCAL_KEY TRACELOCAL_CAPTURE_KEY TRACELOCAL_GATEWAY_KEY TRACELOCAL_ADMIN_KEY TRACELOCAL_READ_KEY
-trap 'kill "$server" 2>/dev/null || true' EXIT
+stop_server() {
+    kill -TERM "$server" 2>/dev/null || true
+    wait "$server" 2>/dev/null || true
+}
+trap stop_server EXIT
 trap 'exit 0' INT TERM HUP
 for attempt in {1..100}; do
     if ! kill -0 "$server" 2>/dev/null; then
@@ -67,6 +71,7 @@ for attempt in {1..100}; do
         fi
         unset demo_key capture_key gateway_key
         wait "$server"
+        trap - EXIT
         exit 0
     fi
     sleep 0.1
