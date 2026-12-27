@@ -8,6 +8,12 @@ if [[ ! -x "$binary" ]]; then
 fi
 
 url=http://127.0.0.1:4318
+socket="$HOME/Library/Application Support/tracelocal/open.sock"
+if [[ -S "$socket" ]] && code=$(curl --noproxy '*' --unix-socket "$socket" --max-time 2 -fs -X POST http://localhost/open); then
+    [[ "$code" =~ ^[0-9a-f]{64}$ ]] || exit 1
+    open "$url/#launch=$code"
+    exit 0
+fi
 export TRACELOCAL_KEY="${TRACELOCAL_KEY:-$(openssl rand -hex 24)}"
 export TRACELOCAL_LAUNCH_CODE="$(openssl rand -hex 32)"
 options=(--allow-names "research,lookup,summarize,Booking agent,Find table,Confirm table,Read request,Check availability,Reserve table,Write reply,Local Qwen,Await confirmation"

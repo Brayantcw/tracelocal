@@ -18,13 +18,45 @@ use opentelemetry_proto::tonic::collector::trace::v1::trace_service_server::Trac
 use rust_embed::RustEmbed;
 use std::{
     path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tokio::{net::TcpListener, sync::mpsc};
+
+type LaunchCodes = Arc<Mutex<Vec<(String, Instant)>>>;
+
+#[cfg(unix)]
+fn listen_for_reopen(directory: &std::path::Path, codes: LaunchCodes) -> std::io::Result<()> {
+    use std::os::unix::fs::FileTypeExt;
+    let path = directory.join("open.sock");
+    // The main TCP listener is already bound, so a leftover socket is stale.
+    if path
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_socket())
+    {
+        std::fs::remove_file(&path)?;
+    }
+    let listener = tokio::net::UnixListener::bind(path)?;
+    let app = Router::new().route(
+        "/open",
+        post(move || async move {
+            let code = hex::encode(rand::random::<[u8; 32]>());
+            let mut pending = codes.lock().unwrap();
+            pending.retain(|(_, expires)| *expires > Instant::now());
+            if pending.len() >= 16 {
+                return Err(StatusCode::TOO_MANY_REQUESTS);
+            }
+            pending.push((code.clone(), Instant::now() + Duration::from_secs(60)));
+            Ok(([("cache-control", "no-store")], code))
+        }),
+    );
+    tokio::spawn(async move {
+        if axum::serve(listener, app).await.is_err() {
+            eprintln!("Dashboard reopen listener stopped");
+        }
+    });
+    Ok(())
+}
 
 #[derive(Parser)]
 struct Options {
@@ -71,6 +103,8 @@ async fn ui(uri: axum::http::Uri) -> Result<Response, StatusCode> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let opts = Options::parse();
+    #[cfg(unix)]
+    let desktop = opts.db.is_none() && opts.http_port == 4318;
     let key = std::env::var("TRACELOCAL_KEY").unwrap_or_default();
     if key.len() < 16 || !key.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err("Set TRACELOCAL_KEY to at least 16 random alphanumeric characters".into());
@@ -103,8 +137,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let launch = std::env::var("TRACELOCAL_LAUNCH_CODE")
         .ok()
         .filter(|code| code.len() == 64 && code.bytes().all(|b| b.is_ascii_hexdigit()));
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let claimed = Arc::new(AtomicBool::new(false));
+    let codes: LaunchCodes = Arc::new(Mutex::new(
+        launch
+            .into_iter()
+            .map(|code| (code, Instant::now() + Duration::from_secs(60)))
+            .collect(),
+    ));
+    let http = TcpListener::bind(("127.0.0.1", opts.http_port)).await?;
+    #[cfg(unix)]
+    if desktop && !codes.lock().unwrap().is_empty() {
+        listen_for_reopen(path.parent().unwrap(), codes.clone())?;
+    }
     let session = hex::encode(rand::random::<[u8; 32]>());
     let http_session = session.clone();
     let http_key = key.clone();
@@ -161,16 +204,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             post({
                 let session = session.clone();
                 move |headers: HeaderMap| async move {
-                    let valid = launch.as_ref().is_some_and(|expected| {
-                        headers
-                            .get("x-tracelocal-launch")
-                            .is_some_and(|v| v == expected.as_str())
-                    });
-                    if !valid || Instant::now() >= deadline || claimed.swap(true, Ordering::Relaxed)
-                    {
-                        return Err(StatusCode::UNAUTHORIZED);
-                    }
-                    Ok(([("cache-control", "no-store")], session))
+                    let supplied = headers
+                        .get("x-tracelocal-launch")
+                        .ok_or(StatusCode::UNAUTHORIZED)?;
+                    let mut pending = codes.lock().unwrap();
+                    let position = pending
+                        .iter()
+                        .position(|(expected, expires)| {
+                            Instant::now() < *expires && supplied == expected.as_str()
+                        })
+                        .ok_or(StatusCode::UNAUTHORIZED)?;
+                    pending.swap_remove(position);
+                    Ok::<_, StatusCode>(([("cache-control", "no-store")], session))
                 }
             }),
         )
@@ -185,7 +230,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Err(tonic::Status::unauthenticated("missing or invalid key"))
         }
     });
-    let http = TcpListener::bind(("127.0.0.1", opts.http_port)).await?;
     println!(
         "TraceLocal http://{} | {}",
         http.local_addr()?,

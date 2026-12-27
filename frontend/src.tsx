@@ -218,7 +218,7 @@ function App() {
         setTraces([]);
         setActivity([]);
         setGateway(undefined);
-        throw Error("The local key is invalid or the server restarted. Use the newly opened dashboard.");
+        throw Error("The local key is invalid or the server restarted. Reopen TraceLocal.command to sign in.");
       }
       if (!response.ok) throw Error("Cannot read traces.");
       return response.json();
@@ -289,7 +289,8 @@ function App() {
       setKey(String(new FormData(e.currentTarget).get("key")).trim());
     }}>
       <h2>Open trace explorer</h2>
-      <p>Use the tab opened by TraceLocal.command for automatic sign-in. To connect manually, enter your local key from Integrations or TRACELOCAL_KEY.</p>
+      <p>On macOS, double-click <strong>TraceLocal.command</strong> again to open a signed-in tab. Your running server stays online.</p>
+      <p>Or enter the local key from Integrations or TRACELOCAL_KEY.</p>
       <input type="password" name="key" aria-label="Local key" required autoComplete="off" />
       <button>Connect</button>
     </form> : page === "Gateway" ? gateway && <Gateway data={gateway} localKey={key} explore={provider => {

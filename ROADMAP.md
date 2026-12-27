@@ -81,7 +81,7 @@ API server.
 1. **Polish and validate phase 1.** Verify live Claude Code and more
    LangGraph workflows. Improve approved tool/model labels, message ordering,
    call/result correlation, parallel calls and duplicate usage handling.
-   Add reopening a closed tab and explicit deletion.
+   Reopening a closed tab is supported via the macOS launcher. Add explicit deletion.
 2. **Phase 2 follow-ups.** The graph represents recorded parent-child
    relationships. Add explicit handoffs, loop and retry detection, critical
    paths, session pagination and projects with environments, agent versions

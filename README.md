@@ -14,7 +14,10 @@ the native executable and opens a signed-in browser tab without changing
 your clipboard. The launch link is single-use and expires after 60 seconds.
 The tab removes the code from its address and keeps a separate credential in
 session storage across refreshes. A fresh visit to the plain URL still needs
-a key. If you close the tab without saving a key, stop and relaunch the app.
+a key. To reopen a closed tab, double-click `TraceLocal.command` again.
+It requests a new single-use code through a Unix socket in the private
+application data directory, without restarting the server or rotating keys.
+The running mode stays unchanged; stop the server first to change launch flags.
 
 **Integrations → Copy local key** copies the current tab's credential for
 agents. With automatic sign-in, that key grants read and write access only
