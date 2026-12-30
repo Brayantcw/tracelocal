@@ -176,7 +176,7 @@ Messages and tool payloads are off by default. To see them, start TraceLocal wit
 .venv/bin/python examples/conversation.py
 ```
 
-Open **research → Conversation**. The example sends an email address and an API key, and both are hidden before they are stored. Redaction is best effort, so don't turn it on for data you can't keep.
+Open **research → Conversation**, then the folded `lookup` step. The example sends an email address and an API key, and both are hidden before they are stored. Redaction is best effort, so don't turn it on for data you can't keep.
 
 <p align="center"><img src="assets/conversation.png" alt="A conversation in which the email address and the API key are replaced by [redacted]" width="820"></p>
 
