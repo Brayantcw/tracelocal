@@ -54,7 +54,7 @@ cargo build --release --locked
 ./TraceLocal.command
 ```
 
-The launcher opens a signed-in browser tab. Choose **Sessions → Create demo session** to write two synthetic calculator traces, select a turn, then open **Execution** to see how long each operation took. No Python setup is needed.
+The launcher opens a signed-in browser tab. Choose **Sessions → Create demo session** to write two synthetic calculator traces, select one, then open **Execution** to see how long each operation took. No Python setup is needed.
 
 Keep the terminal open. Press Ctrl+C to stop the server. To reopen a closed tab, double-click `TraceLocal.command` in Finder. To run the binary directly, see [manual launch](GUIDE.md#run-the-demo-without-the-launcher).
 
@@ -79,7 +79,7 @@ By default the server generates new keys on restart. If exports stop working, co
 | [`parallel.py`](examples/parallel.py) | [Tools that overlap](#see-what-ran-in-parallel) | |
 | [`recovery.py`](examples/recovery.py) | [A failure and its retry](#find-out-why-a-run-failed) | |
 | [`conversation.py`](examples/conversation.py) | [Redacted messages](#read-the-conversation-if-you-choose-to) | Redacted capture turned on |
-| [`booking.py`](examples/booking.py) | [A LangGraph agent](#debug-a-langgraph-agent) and [two versions of it](#compare-two-versions) | [Ollama and Qwen](GUIDE.md#local-langgraph-booking-agent) |
+| [`booking.py`](examples/booking.py) | [A session](#follow-a-whole-conversation), [a LangGraph agent](#debug-a-langgraph-agent) and [two versions of it](#compare-two-versions) | [Ollama and Qwen](GUIDE.md#local-langgraph-booking-agent) |
 | [`gateway.py`](examples/gateway.py) | [Tracing without the SDK](#trace-local-models-without-an-sdk) | Ollama or LM Studio |
 
 The first four simulate their tools and models. The booking agent and the gateway call a real local model. Every image below comes from the real dashboard.
@@ -100,9 +100,17 @@ Open **research → Execution**. The two `lookup` calls overlap, and `summarize`
 .venv/bin/python examples/recovery.py
 ```
 
-In **Sessions**, select the failed turn and **Pin as baseline**, then select the retry and **Compare with baseline**. The lookup failed the first time, so `summarize` was never called.
+In **Sessions**, select the failed trace and **Pin as baseline**, then select the retry and **Compare with baseline**. The lookup failed the first time, so `summarize` was never called.
 
 <p align="center"><img src="assets/recovery.png" alt="A failed run next to its retry. Only the retry called summarize" width="820"></p>
+
+### Follow a whole conversation
+
+Each message to an agent is one trace, and a session keeps them together. Pass the same `session_id` to the client for every turn, then open the session in **Sessions** to see all its traces in order. In **Explorer**, **Open session** takes you there from any trace.
+
+<p align="center"><img src="assets/session.png" alt="A session of the booking agent, with its two traces on the left and the conversation on the right" width="820"></p>
+
+The messages are shown because [redacted capture](#read-the-conversation-if-you-choose-to) was on. Without it, you see the same traces without their text.
 
 ### Debug a LangGraph agent
 

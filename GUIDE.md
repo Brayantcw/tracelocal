@@ -292,7 +292,7 @@ result for the actual demo state. The graph checks availability, stores
 the pending table in an in-memory checkpointer, and only calls the reservation
 tool on an explicit `Confirm`. The two turns share a TraceLocal session UUID.
 
-Open **Sessions → SDK / OTLP → Session history**. Select a span to inspect
+Open **Sessions** and select the newest session to read both turns. Select a span to inspect
 the graph. The callback option `agent_input="message"` records the root
 string input once per turn instead of repeated chat prompts when redacted
 capture is enabled. LangSmith tracing is disabled for this example.
@@ -302,7 +302,7 @@ database and captures screenshots in `target/screenshots/booking/`.
 
 ## LangGraph event debugger
 
-Open **Sessions → Booking agent → LangGraph** on a new booking demo.
+Open **Sessions**, select a trace of a new booking demo, then **LangGraph**.
 On the first trace, choose **Tasks & interrupts** to see the pause at
 `Await confirmation`. The example calls LangGraph `interrupt()` and waits
 for another input. The scripted demo supplies `Confirm` automatically;
@@ -385,8 +385,10 @@ not human-readable names. Resource IDs take precedence; the first grouped
 span associates its trace with the source and ID. Older traces without an ID
 stay in Explorer. Filtering and content capture are independent of grouping.
 
-**Sessions** lists the latest 100 groups and the latest 100 traces per
-selected group. Counts cover the whole group. **Session history** shows
+**Sessions** lists the latest 100 sessions, named after their first trace.
+Open one to see its latest 100 traces in order and read the conversation;
+select a trace to inspect it. Counts cover the whole session. In Explorer,
+**Open session** goes from a trace to its session. The conversation shows
 up to 200 unexpired content-bearing spans from those traces in chronological
 turns. Click a message's span link to open its graph. These authenticated
 reads use `/api/v1/sessions`, `/api/v1/sessions/{id}` and

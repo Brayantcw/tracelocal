@@ -55,7 +55,7 @@ class Scene:
         self.page.get_by_text(name, exact=True).first.click()
 
     def trace(self, index):
-        self.page.locator("aside:not(.inspector) button strong").nth(index).click()
+        self.page.locator(".turns button").nth(index).click()
 
 
 @contextmanager
@@ -101,9 +101,9 @@ def recovery(output):
         s.example("recovery")
         s.tab("Sessions")
         s.page.get_by_text("2 traces", exact=True).wait_for()
-        s.trace(1)
-        s.tab("Pin as baseline")
         s.trace(0)
+        s.tab("Pin as baseline")
+        s.trace(1)
         s.page.get_by_text("Compare with baseline").click()
         s.page.get_by_text("Not called", exact=True).wait_for()
         s.page.screenshot(path=output / "recovery.png")
@@ -124,7 +124,9 @@ def booking(output):
         s.booking("--redacted")
         s.tab("Sessions")
         s.page.get_by_text("2 traces", exact=True).wait_for()
-        s.trace(1)
+        s.page.locator(".entry.assistant").nth(1).wait_for()
+        s.page.screenshot(path=output / "session.png")
+        s.trace(0)
         s.tab("LangGraph")
         s.page.get_by_label("Event filter").select_option("tasks")
         s.page.locator(".event.paused").click()
@@ -236,10 +238,11 @@ def demo(output):
         hold(2.5)
         s.example("recovery")
         click(page.get_by_text("Sessions", exact=True), page.get_by_text("2 traces", exact=True))
-        click(page.locator("aside:not(.inspector) button strong").nth(1), page.locator("article .error, .step"))
+        hold(1.8)
+        click(page.locator(".turns button").nth(0), page.locator(".step.failed"))
         hold(2)
         click(page.get_by_text("Pin as baseline"), page.get_by_text("Clear baseline"))
-        click(page.locator("aside:not(.inspector) button strong").nth(0), page.locator(".step").nth(2))
+        click(page.locator(".turns button").nth(1), page.locator(".step").nth(2))
         hold(1.2)
         click(page.get_by_text("Compare with baseline"), page.get_by_text("Not called", exact=True))
         page.evaluate("document.getElementById('capture-cursor').remove()")

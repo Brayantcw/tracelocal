@@ -14,9 +14,11 @@ type Source = keyof typeof sources;
 
 type Run = { trace_id: string; name: string; start: number; end: number; failed: boolean };
 export type Trace = Run & Partial<Release> & { count: number; tokens: number; source: Source | "other"; session_id?: string };
-type Session = Pick<Trace, "start" | "end" | "count" | "tokens" | "source"> & {session_id: string; failures: number};
+type Session = Pick<Trace, "name" | "start" | "end" | "count" | "tokens" | "source"> & {session_id: string; failures: number};
 type Entry = {role: "user" | "assistant" | "arguments" | "result"; body: unknown};
 export type Span = Run & { parent: string; id: string; kind: string; input: number; output: number; content?: Entry[]; expires?: number; graph?: GraphEvent; gateway?: RequestMetrics; model?: string };
+const shortId = (session: string) => session.split("-")[1].slice(0, 8);
+const plural = (n: number, noun: string) => `${n.toLocaleString()} ${noun}${n === 1 ? "" : "s"}`;
 const ms = (r: Run) => `${((r.end - r.start) / 1000).toFixed(2)} ms`;
 
 function tree(spans: Span[]) {
@@ -57,15 +59,29 @@ function Overview({ traces }: { traces: Trace[] }) {
   </section>;
 }
 
-function Conversation({ spans, inspect, turns }: { spans: Span[]; inspect: (id: string, trace: string) => void; turns?: Trace[] }) {
-  if (turns) {
-    const retained = [...turns].reverse().filter(t => spans.some(s => s.trace_id === t.trace_id));
-    if (retained.length) return <>{retained.map(t => <section key={t.trace_id} className="turn">
-      <h3>{t.name} · {t.trace_id.slice(0, 8)} {t.failed && <span className="error">· Failed</span>}</h3>
-      <small>{new Date(t.start / 1000).toLocaleString()} · {ms(t)} · {t.tokens.toLocaleString()} reported tokens</small>
-      <Conversation spans={spans.filter(s => s.trace_id === t.trace_id)} inspect={inspect} />
-    </section>)}</>;
-  }
+type Inspect = (span: string, trace: string) => void;
+
+function Thread({ session, turns, spans, inspect }: { session: Session; turns: Trace[]; spans: Span[]; inspect: Inspect }) {
+  return <article className="history">
+    <small>SESSION · {session.session_id.split("-")[1]}</small>
+    <h2>{session.name}</h2>
+    <p>{plural(session.count, "trace")} · {session.tokens.toLocaleString()} reported tokens · {session.failures} failed · Started {new Date(session.start / 1000).toLocaleString()}</p>
+    {session.count > turns.length && turns.length > 0 && <p>Showing the latest {turns.length} traces.</p>}
+    {turns.length > 0 && !spans.length && <section className="profile"><strong>No retained messages</strong>
+      <p>Traces are listed below without their text. To keep messages for 24 hours, turn on redacted capture in Integrations before starting a session.</p></section>}
+    {turns.map((t, i) => {
+      const retained = spans.filter(s => s.trace_id === t.trace_id);
+      return <section key={t.trace_id} className="turn">
+        <div className="heading"><h3>{session.count - turns.length + i + 1}. {t.name} {t.failed && <span className="error">· Failed</span>}</h3>
+          <button onClick={() => inspect("", t.trace_id)}>Open trace</button></div>
+        <small>{new Date(t.start / 1000).toLocaleString()} · {ms(t)} · {t.tokens.toLocaleString()} reported tokens</small>
+        {retained.length > 0 && <Conversation spans={retained} inspect={inspect} />}
+      </section>;
+    })}
+  </article>;
+}
+
+function Conversation({ spans, inspect }: { spans: Span[]; inspect: Inspect }) {
   const entries = spans.flatMap(span => (span.content ?? []).map(entry => ({
     ...entry, span, time: ["user", "arguments"].includes(entry.role) ? span.start : span.end
   }))).sort((a,b) => a.time - b.time);
@@ -187,6 +203,7 @@ function App() {
   const [initial, setInitial] = useState("");
   const sessions = page === "Sessions";
   const group = groups.find(g => g.session_id === session) ?? groups[0];
+  const turns = useMemo(() => sessions ? [...traces].reverse() : [], [sessions, traces]);
   const [activity, setActivity] = useState([]);
   const [gateway, setGateway] = useState<GatewayData>();
   const [report, setReport] = useState<Report>();
@@ -351,7 +368,12 @@ function App() {
     setIntervalView(window);
     setMore(false); setError("");
     setPage(name); setTraces([]); setGroups([]); setSpans([]); openTrace("");
+    setChat(name === "Sessions");
     globalThis.scrollTo(0,0);
+  }
+  function openSession(id: string) {
+    if (chat && id === group?.session_id) return;
+    setTraces([]); setSession(id); setSpans([]); openTrace(""); setChat(true);
   }
   function openTrace(id: string, span = "") {
     setChat(false);
@@ -364,8 +386,7 @@ function App() {
     try {
       const result = await fetch("/api/v1/demo", {method: "POST", headers: {"x-tracelocal-key":key}});
       if (!result.ok) throw Error();
-      setSession(await result.json());
-      openTrace("");
+      openSession(await result.json());
     } catch {
       setError("Could not create the demo session.");
     } finally {
@@ -408,22 +429,9 @@ function App() {
         </div>
         <button onClick={() => navigate("Analytics")}>Back to analytics</button>
       </section> : sessions ? <section>
-        <div className="heading"><h1>Sessions</h1><small>Latest 100 sessions · Grouped by source and session ID</small>
+        <div className="heading"><h1>Sessions</h1><small>Latest 100 sessions · Each holds the traces of one conversation or agent run</small>
           <button className="demo" disabled={creating} onClick={createDemo}>Create demo session</button>
         </div>
-        {group && <div className="session-bar">
-          <select aria-label="Session" value={group.session_id} onChange={e => {
-            setSession(e.target.value); setTraces([]); setSpans([]); openTrace("");
-          }}>
-            {groups.map(g => <option key={g.session_id} value={g.session_id}>
-              {g.source === "other" ? "SDK / OTLP" : sources[g.source]} · {g.session_id.split("-")[1].slice(0,8)} · {new Date(g.start/1000).toLocaleString()}
-            </option>)}
-          </select>
-          <strong>{group.count} traces</strong>
-          <span>{group.tokens.toLocaleString()} reported tokens</span>
-          <span>{group.failures} failed</span>
-          <button aria-pressed={chat} onClick={() => {setChat(!chat); setSpans([]);}}>Session history</button>
-        </div>}
       </section> : <Overview traces={traces} />}
       <section className="release-bar">
         {!sessions && !interval && <ReleaseFilters catalog={catalog} value={labels} change={r=>{
@@ -432,18 +440,21 @@ function App() {
         {interval && <small>{Object.values(view.labels).filter(Boolean).join(" · ")}</small>}
         {baseline && <small>Baseline: {tag(baseline)} · {baseline.trace_id.slice(0,8)}</small>}
         {baseline && <button onClick={()=>pin(undefined)}>Clear baseline</button>}
+        {current?.session_id && !sessions && !interval && <button onClick={() => {
+          navigate("Sessions"); openSession(current.session_id!);
+        }}>Open session</button>}
         {current && !chat && (!baseline ? <button onClick={()=>pin(current)}>Pin as baseline</button>
           : <button disabled={baseline.trace_id===current.trace_id} onClick={()=>compareTo(current).catch(()=>{
             pin(undefined);setError("Trace comparison unavailable. Select two retained traces.");
           })}>Compare with baseline</button>)}
       </section>
       <aside>
-        <h2>{interval ? "Trace results" : sessions ? "Session traces" : "Recent traces"}</h2>
+        <h2>{interval ? "Trace results" : sessions ? "All sessions" : "Recent traces"}</h2>
         {interval ? <div className="pagination">
           <button disabled={!interval.page} onClick={() => navigate("Explorer",{...interval,page:interval.page-1})}>Previous</button>
           <small>Page {interval.page+1}</small>
           <button disabled={!more} onClick={() => navigate("Explorer",{...interval,page:interval.page+1})}>Next</button>
-        </div> : sessions ? <small>Latest 100 · Newest first</small> : <>
+        </div> : sessions ? <small>Newest first · Open one to see its traces</small> : <>
         <input type="search" placeholder="Search by name or ID" aria-label="Filter traces" value={filter} onChange={e => setFilter(e.target.value)} />
         <select aria-label="Source" value={source} onChange={e => setSource(e.target.value)}>
           <option value="">All sources</option>
@@ -452,18 +463,31 @@ function App() {
         </select>
         <label><input type="checkbox" checked={failedOnly} onChange={e => setFailedOnly(e.target.checked)} /> Failed only</label>
         </>}
-        {visible.map(t =>
+        {sessions ? groups.map(g => {
+          const open = g === group;
+          return <section key={g.session_id} className="session">
+            <button aria-expanded={open} aria-pressed={open && chat} onClick={() => openSession(g.session_id)}>
+              <strong>{g.name}</strong><em>{plural(g.count, "trace")}</em>
+              <small>{g.source === "other" ? "SDK / OTLP" : sources[g.source]} · {shortId(g.session_id)}</small>
+              <small className={g.failures ? "error" : ""}>{g.failures ? `${g.failures} failed` : "No errors"} · {new Date(g.start / 1000).toLocaleString()}</small>
+            </button>
+            {open && <div className="turns">{turns.map((t, i) =>
+              <button key={t.trace_id} aria-pressed={!chat && current === t} onClick={() => openTrace(t.trace_id)}>
+                <strong>{g.count - turns.length + i + 1}. {t.name}</strong>
+                <small className={t.failed ? "error" : ""}>{t.failed ? "Failed" : "No errors"} · {ms(t)}</small>
+              </button>)}</div>}
+          </section>;
+        }) : visible.map(t =>
           <button key={t.trace_id} aria-pressed={!chat && current === t} onClick={() => openTrace(t.trace_id)}>
             <strong>{t.name}</strong><em>{ms(t)}</em>
             {t.project && <small>{tag(t)} · {t.trace_id.slice(0,8)}</small>}
+            {t.session_id && <small>Session {shortId(t.session_id)}</small>}
             {t.source !== "other" && <small>{sources[t.source]}</small>}
             <small className={t.failed ? "error" : ""}>{t.failed ? "Failed" : "No errors"} · {new Date(t.start / 1000).toLocaleString()}</small>
           </button>)}
       </aside>
-      {sessions && chat ? <article className="history"><h2>Session history</h2>
-        <small>Latest 200 retained spans across the latest 100 traces · Select a span to open its graph</small>
-        <Conversation turns={traces} spans={spans} inspect={(span, trace) => openTrace(trace, span)} />
-      </article> : current ? <Debugger key={current.trace_id} initial={initial} trace={current} spans={currentSpans} />
+      {sessions && chat && group ? <Thread session={group} turns={turns} spans={spans} inspect={(span, trace) => openTrace(trace, span)} />
+        : current ? <Debugger key={current.trace_id} initial={initial} trace={current} spans={currentSpans} />
         : interval ? <article className="history"><h2>No traces on this page</h2><p>Return to Analytics to refresh the selection.</p></article>
         : sessions ? <article className="history"><h2>No session traces yet</h2><p>Start a new CLI session from Integrations or pass a UUID as session_id to the Python client. Ungrouped traces stay in Explorer.</p></article>
         : traces.length ? <article><h2>No matching traces</h2><p>Clear the search or change the failure filter.</p></article>

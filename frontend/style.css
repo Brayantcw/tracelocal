@@ -170,13 +170,13 @@ code { text-align: right }
 .changes code { color: #116c65 }
 .turn { border-top: 1px solid #dce4ed; padding: 12px 0 }
 .turn h3 { margin: 0 }
+.turn .heading button { width: auto; margin: 0; padding: 7px 11px; font-size: 13px; font-weight: 600; color: #116c65 }
+.turns { border-left: 2px solid #b9dcd5; margin: 4px 0 14px 10px; padding-left: 10px }
+.turns button { padding: 9px 11px; margin-top: 6px; font-size: 14px }
 .workspace .inspector { margin: 0; background: white; max-height: 75vh }
 .inspector dl { grid-template-columns: 1fr 1fr; gap: 18px 10px }
 .inspector code { font-size: 12px }
 .inspector pre:not(.json) { white-space: pre-wrap; font: 14px/1.5 system-ui; background: #f4f7fa; padding: 10px; border-radius: 8px }
-.session-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 20px; padding: 14px 16px; background: white; border: 1px solid #dce4ed; border-radius: 12px; margin-top: 14px }
-.session-bar select, .session-bar button { margin: 0; width: auto; max-width: 100% }
-.session-bar button { margin-left: auto; color: #116c65; font-weight: 600 }
 .graph { height: clamp(380px, 50vh, 680px); background: #f6f9fc; border: 1px solid #dce4ed; border-radius: 12px; overflow: hidden; margin-top: 10px }
 .graph .step { --accent: #4a6aa2; border: 1px solid #bed0dd; border-top: 4px solid var(--accent); padding: 10px 13px; border-radius: 10px; text-align: left; color: #17263c; font: 15px system-ui; cursor: pointer }
 .graph .step.agent { --accent: #087d71 }
@@ -196,8 +196,6 @@ code { text-align: right }
 @media (max-width: 850px) {
   .workspace { grid-template-columns: minmax(0, 1fr); width: 94% }
   .workspace .inspector, .workspace .history { grid-column: 1 }
-  .session-bar { gap: 10px }
-  .session-bar button { margin: 0 }
 }
 @media (max-width: 640px) {
   .comparison :is(table,tbody,tr) { display: block; white-space: normal }

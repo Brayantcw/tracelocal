@@ -353,6 +353,8 @@ class Integration(unittest.TestCase):
         self.assertEqual(len(turns), 2)
         self.assertEqual(sum(t["tokens"] for t in turns), 20)
         self.assertGreater(turns[0]["start"], turns[1]["start"])
+        group, = [g for g in groups if g["source"] == "other"]
+        self.assertEqual(group["name"], turns[-1]["name"])
         history = json.loads(self.request(session + "/history")[1])
         self.assertEqual([json.loads(s["content"])[0]["body"] for s in history], ["Turn 1", "Turn 0"])
         db = sqlite3.connect(self.directory / "db")
