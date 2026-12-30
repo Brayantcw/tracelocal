@@ -104,13 +104,7 @@ function Thread({ session, turns, spans, inspect }: { session: Session; turns: T
   const isOpen = (i: number) => toggled[turns[i].trace_id] ?? (turns.length <= 5 || i >= turns.length - 3);
   const allOpen = turns.every((_, i) => isOpen(i));
   const longest = Math.max(1, ...turns.map(t => t.end - t.start));
-  const graph = useMemo((): Row[] => {
-    const root = { ...session, trace_id: "", id: "session", parent: "", kind: "session", failed: session.failures > 0,
-      name: "Session", input: 0, output: session.tokens,
-      end: session.start + items.reduce((sum, { trace: t }) => sum + t.end - t.start, 0) } as unknown as Span;
-    return [[root, 0], ...items.flatMap(({ trace, steps }, i) => steps.map(([s, depth]): Row =>
-      [{ ...s, id: `${trace.trace_id}:${s.id}`, name: depth ? s.name : `${first + i}. ${s.name}` }, depth + 1]))];
-  }, [items, session, first]);
+  const graph = useMemo(() => items.map(i => i.steps), [items]);
   return <article className="history">
     <small>SESSION · {session.session_id.split("-")[1]}</small>
     <h2>{session.name}</h2>
@@ -123,8 +117,8 @@ function Thread({ session, turns, spans, inspect }: { session: Session; turns: T
         {tab !== "Graph" && turns.length > 1 && <button onClick={() =>
           setToggled(Object.fromEntries(turns.map(t => [t.trace_id, !allOpen])))}>{allOpen ? "Collapse all" : "Expand all"}</button>}
       </div>
-      {tab === "Graph" ? <Graph ordered={graph} active="" closed={turns.length > 5 ? graph.filter(([, d]) => d === 1).map(([s]) => s.id) : []}
-        inspect={id => { const [trace, span] = id.split(":"); if (span) inspect(span, trace); }} />
+      {tab === "Graph" ? <><p>The parts of the agent this session has used, each shown once under what called it. Select one to open its latest call.</p>
+        <Graph traces={graph} inspect={s => inspect(s.id, s.trace_id)} /></>
       : <>
         {tab === "Conversation" && (retained ? <Expiry /> : <NoMessages />)}
         {tab === "Execution" && <p>Bars share one scale, so you can compare turns. Waiting time between turns is left out.</p>}
@@ -198,6 +192,7 @@ function Debugger({ trace, spans, initial }: { trace: Trace; spans: Span[]; init
   const tab = chosen || (spans.some(s => s.content) ? "Conversation" : "Execution");
   // A step opened from elsewhere may be an internal one.
   const ordered = all || (active && !simple.some(([s]) => s.id === active)) ? full : simple;
+  const single = useMemo(() => [ordered], [ordered]);
   const index = Math.max(0, ordered.findIndex(([s]) => s.id === active));
   const offset = Math.floor(index / 100) * 100;
   const focus = ordered[index]?.[0];
@@ -216,7 +211,7 @@ function Debugger({ trace, spans, initial }: { trace: Trace; spans: Span[]; init
       : tab === "JSON" ? <details open><summary>Trace and retained spans</summary><pre className="json">{JSON.stringify({trace, spans}, null, 2)}</pre></details>
       : <>
     {simple.length < full.length && <label><input type="checkbox" checked={ordered === full} onChange={e => {setAll(e.target.checked); setActive("");}} /> Show {full.length - simple.length} internal spans</label>}
-    {tab === "Graph" ? <Graph key={String(all)} ordered={ordered} active={focus?.id ?? ""} inspect={setActive} /> : <>
+    {tab === "Graph" ? <Graph key={String(all)} traces={single} active={focus} inspect={s => setActive(s.id)} /> : <>
     {ordered.length > 100 && <div className="tabs">
       <button disabled={!offset} onClick={() => setActive(ordered[offset-100][0].id)}>Previous</button>
       <small>{offset+1}–{Math.min(offset+100, ordered.length)} of {ordered.length}</small>

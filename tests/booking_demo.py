@@ -76,6 +76,8 @@ def run():
             page.screenshot(path=output / "session.png")
             page.locator(".thread-bar").get_by_text("Graph", exact=True).click()
             page.locator(".step").filter(has_text="Reserve table").wait_for()
+            assert page.locator(".step").count() == 9
+            assert page.locator(".step").filter(has_text="Write reply").count() == 1
             page.screenshot(path=output / "graph.png")
             page.locator(".turns button").nth(1).click()
             page.get_by_text("Execution", exact=True).click()

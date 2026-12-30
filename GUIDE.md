@@ -360,11 +360,13 @@ The left panel lists the sessions, with the traces of the open one. A
 session has three views. **Conversation** shows each question and its final
 answer; open the line between them for the steps. **Execution** shows the
 steps of every turn on one time scale, without the time between turns.
-**Graph** shows the recorded span tree of the session, not the agent's
-static workflow or inferred dependencies. Drag to pan, use the controls to
+**Graph** maps the agent: calls with the same kind, name and caller are
+merged into one box with their count, average time and failures. It is built
+from recorded calls, so parts that haven't run are missing, and lines show
+what called what, not the order. Drag to pan, use the controls to
 zoom or fit, and +/− to expand or collapse a branch. Select a step in any
-view to open its trace. Sessions of more than five traces start with only
-the latest three turns expanded, and with the turns of the graph collapsed.
+view to open its trace; a box in the graph opens its latest call. Sessions of more than five traces start with only
+the latest three turns expanded.
 Views without content use up to 2,000 steps.
 
 A trace has **Conversation**, **Execution** with an inspector for timing,

@@ -246,7 +246,7 @@ def demo(output):
         s.example("recovery")
         click(page.get_by_text("Sessions", exact=True), page.get_by_text("2 traces", exact=True))
         hold(2)
-        click(page.locator(".thread-bar").get_by_text("Graph", exact=True), page.locator(".step.failed"))
+        click(page.locator(".thread-bar").get_by_text("Graph", exact=True), page.locator(".step"))
         hold(2)
         click(page.locator(".turns button").nth(0), page.locator(".row .error"))
         hold(2)

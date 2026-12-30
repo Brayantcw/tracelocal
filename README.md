@@ -116,9 +116,9 @@ The messages are shown because [redacted capture](#read-the-conversation-if-you-
 
 <p align="center"><img src="assets/session-execution.png" alt="Every step of both booking turns as a timeline" width="820"></p>
 
-**Graph** draws the whole session: its turns, and the tools and models each one called.
+**Graph** maps the agent itself. Each step, tool and model appears once, with how often it ran and how long it took on average.
 
-<p align="center"><img src="assets/session-graph.png" alt="A graph of the session, its two turns, and the steps inside them" width="820"></p>
+<p align="center"><img src="assets/session-graph.png" alt="A map of the booking agent: its four steps, and the tools and models they call" width="820"></p>
 
 ### See where an agent paused
 

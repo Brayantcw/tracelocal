@@ -190,10 +190,8 @@ code { text-align: right }
 .inspector pre:not(.json) { white-space: pre-wrap; font: 14px/1.5 system-ui; background: #f4f7fa; padding: 10px; border-radius: 8px }
 .graph { height: clamp(380px, 50vh, 680px); background: #f6f9fc; border: 1px solid #dce4ed; border-radius: 12px; overflow: hidden; margin-top: 10px }
 .graph .step { --accent: #4a6aa2; border: 1px solid #bed0dd; border-top: 4px solid var(--accent); padding: 10px 13px; border-radius: 10px; text-align: left; color: #17263c; font: 15px system-ui; cursor: pointer }
-.graph .step.session { --accent: #17263c }
 .graph .step.agent { --accent: #087d71 }
 .graph .step.tool { --accent: #8055bd }
-.graph .step.failed { --accent: #be3646 }
 .graph .step.current { outline: 2px solid var(--accent); box-shadow: 0 5px 12px #102b4a22 }
 .graph .step strong { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .graph .step small { margin: 3px 0; font-size: 12px }

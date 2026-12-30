@@ -113,8 +113,13 @@ def capture(output, executable, gateway=False):
             assert page.locator(".turn[open]").count() == 3  # only the latest turns of a long session
             page.screenshot(path=output / "history.png")
             page.locator(".thread-bar").get_by_text("Graph", exact=True).click()
-            page.locator(".step.session").wait_for()
-            assert page.locator(".graph").get_by_label("Expand", exact=False).count() == 6
+            page.locator(".step").nth(3).wait_for()
+            assert page.locator(".step").count() == 4  # each part once: agent, lookup, review, summarize
+            page.locator(".step").filter(has_text="lookup").get_by_text("6 calls", exact=False).wait_for()
+            page.locator(".step").filter(has_text="lookup").get_by_text("1 failed", exact=False).wait_for()
+            page.get_by_label("Collapse review").click()
+            assert page.locator(".step").count() == 3
+            page.get_by_label("Expand review").click()
             page.get_by_title("fit view").click()
             page.wait_for_timeout(350)
             page.screenshot(path=output / "session-graph.png")
