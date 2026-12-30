@@ -35,10 +35,10 @@ function layout(ordered: [Span, number][], folded: Set<string>) {
   return visible;
 }
 
-export function Graph({ ordered, active, inspect }: {
-  ordered: [Span, number][]; active: string; inspect: (id: string) => void;
+export function Graph({ ordered, active, inspect, closed = [] }: {
+  ordered: [Span, number][]; active: string; inspect: (id: string) => void; closed?: string[];
 }) {
-  const [folded, setFolded] = useState(new Set<string>());
+  const [folded, setFolded] = useState(() => new Set(closed));
   const edges: Edge[] = [];
   const branches = useMemo(() => layout(ordered, folded), [ordered, folded]);
   const nodes: Node[] = branches.map(({span, children, x, depth}) => {
@@ -59,7 +59,6 @@ export function Graph({ ordered, active, inspect }: {
             const next = new Set(folded);
             if (collapsed) next.delete(span.id); else next.add(span.id);
             setFolded(next);
-            inspect(span.id);
           }}>{collapsed ? "+" : "−"}</button>}
         <small>{span.kind || "other"}{span.failed && " · failed"}</small>
         <strong title={span.name}>{span.name}</strong>

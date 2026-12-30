@@ -60,99 +60,175 @@ function Overview({ traces }: { traces: Trace[] }) {
 }
 
 type Inspect = (span: string, trace: string) => void;
+type Row = [Span, number];
+
+function visibleSteps(spans: Span[]) {
+  const full = tree(spans.filter(s => !s.graph));
+  const simple = full.filter(([s]) => s.failed || s.content || !s.parent ||
+    (s.kind && s.kind !== "other" && !(s.kind === "chain" && s.name === "operation")));
+  return { full, simple: simple.length ? simple : full };
+}
+
+function Rows({ rows, start, scale, focus, pick }: {
+  rows: Row[]; start: number; scale: number; focus?: Span; pick: (s: Span) => void;
+}) {
+  const percent = (t: number) => `${100 * t / Math.max(1, scale)}%`;
+  return <>{rows.map(([s, depth]) =>
+    <button className="row" key={s.id} onClick={() => pick(s)} aria-pressed={focus === s}>
+      <span style={{paddingLeft: Math.min(depth, 5) * 8}}>
+        <strong className={s.failed ? "error" : ""}>{depth > 0 && "↳ "}{s.name}{s.failed && " · failed"}</strong>
+        <small>{s.kind || "other"} · {s.input} in / {s.output} out</small>
+      </span>
+      <span className="track"><i style={{left: percent(s.start - start), width: percent(s.end - s.start), background: s.failed ? "#cc4450" : undefined}} /></span>
+      <code>{ms(s)}</code>
+    </button>)}</>;
+}
+
+function Tabs({ names, active, choose }: { names: string[]; active: string; choose: (name: string) => void }) {
+  return <div className="tabs">{names.map(name =>
+    <button key={name} aria-pressed={active === name} onClick={() => choose(name)}>{name}</button>)}</div>;
+}
 
 function Thread({ session, turns, spans, inspect }: { session: Session; turns: Trace[]; spans: Span[]; inspect: Inspect }) {
+  const [chosen, setTab] = useState("");
+  const [toggled, setToggled] = useState<Record<string, boolean>>({});
+  const retained = spans.some(s => s.content);
+  const tab = chosen || (retained ? "Conversation" : "Execution");
+  const first = session.count - turns.length + 1;
+  const items = useMemo(() => turns.map(trace => {
+    const own = spans.filter(s => s.trace_id === trace.trace_id);
+    const question = own.flatMap(s => s.content ?? []).find(e => e.role === "user")?.body;
+    return { trace, spans: own, steps: visibleSteps(own).simple, title: typeof question === "string" ? question : trace.name };
+  }), [turns, spans]);
+  // Long sessions start with only the latest turns open.
+  const isOpen = (i: number) => toggled[turns[i].trace_id] ?? (turns.length <= 5 || i >= turns.length - 3);
+  const allOpen = turns.every((_, i) => isOpen(i));
+  const longest = Math.max(1, ...turns.map(t => t.end - t.start));
+  const graph = useMemo((): Row[] => {
+    const root = { ...session, trace_id: "", id: "session", parent: "", kind: "session", failed: session.failures > 0,
+      name: "Session", input: 0, output: session.tokens,
+      end: session.start + items.reduce((sum, { trace: t }) => sum + t.end - t.start, 0) } as unknown as Span;
+    return [[root, 0], ...items.flatMap(({ trace, steps }, i) => steps.map(([s, depth]): Row =>
+      [{ ...s, id: `${trace.trace_id}:${s.id}`, name: depth ? s.name : `${first + i}. ${s.name}` }, depth + 1]))];
+  }, [items, session, first]);
   return <article className="history">
     <small>SESSION · {session.session_id.split("-")[1]}</small>
     <h2>{session.name}</h2>
     <p>{plural(session.count, "trace")} · {session.tokens.toLocaleString()} reported tokens · {session.failures} failed · Started {new Date(session.start / 1000).toLocaleString()}</p>
-    {session.count > turns.length && turns.length > 0 && <p>Showing the latest {turns.length} traces.</p>}
-    {turns.length > 0 && !spans.length && <section className="profile"><strong>No retained messages</strong>
-      <p>Traces are listed below without their text. To keep messages for 24 hours, turn on redacted capture in Integrations before starting a session.</p></section>}
-    {turns.map((t, i) => {
-      const retained = spans.filter(s => s.trace_id === t.trace_id);
-      return <section key={t.trace_id} className="turn">
-        <div className="heading"><h3>{session.count - turns.length + i + 1}. {t.name} {t.failed && <span className="error">· Failed</span>}</h3>
-          <button onClick={() => inspect("", t.trace_id)}>Open trace</button></div>
-        <small>{new Date(t.start / 1000).toLocaleString()} · {ms(t)} · {t.tokens.toLocaleString()} reported tokens</small>
-        {retained.length > 0 && <Conversation spans={retained} inspect={inspect} />}
-      </section>;
-    })}
+    {turns.length > 0 && spans.length > 0 && <>
+      {session.count > turns.length && <p>Showing the latest {turns.length} traces.</p>}
+      {spans.length >= 2000 && <p>Showing the latest 2,000 steps. Open a trace to see all of its steps.</p>}
+      <div className="thread-bar">
+        <Tabs names={["Conversation", "Execution", "Graph"]} active={tab} choose={setTab} />
+        {tab !== "Graph" && turns.length > 1 && <button onClick={() =>
+          setToggled(Object.fromEntries(turns.map(t => [t.trace_id, !allOpen])))}>{allOpen ? "Collapse all" : "Expand all"}</button>}
+      </div>
+      {tab === "Graph" ? <Graph ordered={graph} active="" closed={turns.length > 5 ? graph.filter(([, d]) => d === 1).map(([s]) => s.id) : []}
+        inspect={id => { const [trace, span] = id.split(":"); if (span) inspect(span, trace); }} />
+      : <>
+        {tab === "Conversation" && (retained ? <Expiry /> : <NoMessages />)}
+        {tab === "Execution" && <p>Bars share one scale, so you can compare turns. Waiting time between turns is left out.</p>}
+        {items.map(({ trace: t, spans: own, steps, title }, i) => <details key={t.trace_id} className="turn" open={isOpen(i)}>
+          <summary onClick={e => { e.preventDefault(); setToggled({ ...toggled, [t.trace_id]: !isOpen(i) }); }}>
+            <strong>{first + i}. {tab === "Conversation" ? title : t.name}</strong>
+            <span>{t.failed && <span className="error">Failed · </span>}{ms(t)}</span>
+          </summary>
+          <div className="turn-info"><small>{new Date(t.start / 1000).toLocaleString()} · {t.tokens.toLocaleString()} reported tokens</small>
+            <button onClick={() => inspect("", t.trace_id)}>Open trace</button></div>
+          {tab === "Execution" ? <Rows rows={steps} start={t.start} scale={longest} pick={s => inspect(s.id, t.trace_id)} />
+            : own.some(s => s.content) ? <Conversation spans={own} inspect={inspect} /> : retained && <small>No messages kept for this trace.</small>}
+        </details>)}
+      </>}
+    </>}
   </article>;
+}
+
+const Expiry = () => <small>Redacted locally · Messages expire 24 hours after receipt</small>;
+
+const NoMessages = () => <section className="profile"><strong>No retained messages</strong>
+  <p>Messages are off by default, and expire after 24 hours. To keep them, turn on redacted capture in Integrations before starting a new session. Execution still shows every step.</p></section>;
+
+function Text({ children: text }: { children: string }) {
+  const [open, setOpen] = useState(false);
+  const long = text.length > 700 || text.split("\n").length > 12;
+  return <>
+    <div className={long && !open ? "clamped" : ""}>{text}</div>
+    {long && <button className="more" onClick={() => setOpen(!open)}>{open ? "Show less" : `Show all ${text.length.toLocaleString()} characters`}</button>}
+  </>;
 }
 
 function Conversation({ spans, inspect }: { spans: Span[]; inspect: Inspect }) {
   const entries = spans.flatMap(span => (span.content ?? []).map(entry => ({
     ...entry, span, time: ["user", "arguments"].includes(entry.role) ? span.start : span.end
   }))).sort((a,b) => a.time - b.time);
-  if (!entries.length) return <section className="profile"><strong>No retained messages</strong>
-    <p>Content may be off, expired, or unavailable from this provider. Enable redacted capture for a new session in Integrations or use the Python SDK.</p></section>;
+  if (!entries.length) return <NoMessages />;
+  // Show the question and the final answer. What happened in between is one line until opened.
+  const from = entries[0].role === "user" ? 1 : 0;
+  const to = entries.length - (entries.length > from && entries.at(-1)!.role === "assistant" ? 1 : 0);
+  const middle = entries.slice(from, to);
+  const names = [...new Map(middle.map(e => [e.span.id, e.span])).values()];
+  const show = ({ span, role, body }: typeof entries[number], i: number) => {
+    const text = typeof body === "string" ? body : JSON.stringify(body, null, 2);
+    return <section className={`entry ${role}`} key={span.id + role + i}>
+      <button className="link" onClick={() => inspect(span.id, span.trace_id)} title="Show in Execution">{span.name} ↗</button>
+      <strong>{{ user: "User", assistant: "Assistant", arguments: "Tool arguments", result: "Tool result" }[role]}</strong>
+      <Text>{text}</Text>
+    </section>;
+  };
   return <>
-    <p>Redacted locally · Entries expire 24 hours after receipt</p>
-    {entries.map(({span, role, body}, i) => {
-      const tool = role === "arguments" || role === "result";
-      const value = typeof body === "string" ? body : JSON.stringify(body, null, 2);
-      return <section className={`entry ${role}`} key={span.trace_id + span.id + i}>
-        <button onClick={() => inspect(span.id, span.trace_id)} title="Inspect span">{span.name} · {span.id.slice(0, 6)} ↗</button>
-        {tool ? <details open><summary>Tool {role}</summary><pre>{value}</pre></details>
-          : <><strong>{role === "user" ? "User" : "Assistant"}</strong><div>{value}</div></>}
-      </section>;
-    })}
+    {entries.slice(0, from).map(show)}
+    {middle.length > 0 && <details className="steps" open={names.some(s => s.failed) || (to === entries.length && !from)}>
+      <summary>{plural(names.length, "step")} · {names.map(s => s.name).join(", ")}</summary>
+      {middle.map(show)}
+    </details>}
+    {entries.slice(to).map(show)}
   </>;
 }
 
 function Debugger({ trace, spans, initial }: { trace: Trace; spans: Span[]; initial: string }) {
   const [active, setActive] = useState(initial);
-  const [tab, setTab] = useState("Graph");
+  const [chosen, setTab] = useState(initial ? "Execution" : "");
   const [all, setAll] = useState(false);
   const [eventId, setEventId] = useState("");
-  const [eventFilter, setEventFilter] = useState("all");
+  const [eventFilter, setEventFilter] = useState("tasks");
   const events = useMemo(() => spans.filter((s): s is EventSpan => !!s.graph).sort((a,b) => a.graph.sequence - b.graph.sequence), [spans]);
   const matching = filteredEvents(events, eventFilter);
   const event = matching.find(s => s.id === eventId) ?? matching[0];
-  const full = useMemo(() => tree(spans.filter(s => !s.graph)), [spans]);
-  const simple = useMemo(() => full.filter(([s]) => s.failed || s.content || !s.parent ||
-    (s.kind && s.kind !== "other" && !(s.kind === "chain" && s.name === "operation"))), [full]);
-  const ordered = all || !simple.length ? full : simple;
+  const { full, simple } = useMemo(() => visibleSteps(spans), [spans]);
+  const tab = chosen || (spans.some(s => s.content) ? "Conversation" : "Execution");
+  // A step opened from elsewhere may be an internal one.
+  const ordered = all || (active && !simple.some(([s]) => s.id === active)) ? full : simple;
   const index = Math.max(0, ordered.findIndex(([s]) => s.id === active));
   const offset = Math.floor(index / 100) * 100;
   const focus = ordered[index]?.[0];
-  const percent = (t: number) => `${100 * t / Math.max(1, trace.end - trace.start)}%`;
-  return <><article>
-    <small>EXECUTION · {trace.trace_id}</small>
+  const steps = tab === "Execution" || tab === "Graph";
+  return <><article className={steps || tab === "Pauses & state" ? "" : "history"}>
+    <small>TRACE · {trace.trace_id}</small>
     <h2>{trace.name} <em>{ms(trace)}</em></h2>
-    <p>{trace.count - events.length} {trace.count - events.length === 1 ? "span" : "spans"}{events.length > 0 && ` · ${events.length} graph events`} · {focus?.gateway && !focus.gateway.usage_reported ? "Usage not reported" : `${trace.tokens.toLocaleString()} reported tokens across spans`}</p>
+    <p>{plural(trace.count - events.length, "span")} · {focus?.gateway && !focus.gateway.usage_reported ? "Usage not reported" : `${trace.tokens.toLocaleString()} reported tokens across spans`}{events.some(e => e.graph.event === "paused") && " · Paused for input"}</p>
     {trace.count > 2000 && <p>Showing the first 2,000 spans.</p>}
-    <div className="tabs">
-      {["Graph", ...(events.length ? ["LangGraph"] : []), "Execution", "Conversation", "JSON"].map(name =>
-        <button key={name} aria-pressed={tab === name} onClick={() => setTab(name)}>{name}</button>)}
-    </div>
-    {tab === "LangGraph" ? <Timeline events={events} visible={matching} filter={eventFilter}
+    {spans.length > 0 && <>
+    <Tabs names={["Conversation", "Execution", ...(trace.session_id ? [] : ["Graph"]), ...(events.length ? ["Pauses & state"] : []), "JSON"]} active={tab} choose={setTab} />
+    {tab === "Pauses & state" ? <Timeline events={events} visible={matching} filter={eventFilter}
       setFilter={setEventFilter} start={trace.start} selected={event} inspect={setEventId} />
-      : tab === "Conversation" ? <Conversation spans={spans} inspect={id => {setActive(id); setTab("Graph");}} />
+      : tab === "Conversation" ? <>{spans.some(s => s.content) && <Expiry />}
+        <Conversation spans={spans} inspect={id => {setActive(id); setTab("Execution");}} /></>
       : tab === "JSON" ? <details open><summary>Trace and retained spans</summary><pre className="json">{JSON.stringify({trace, spans}, null, 2)}</pre></details>
       : <>
-    {simple.length > 0 && simple.length < full.length && <label><input type="checkbox" checked={all} onChange={e => setAll(e.target.checked)} /> Show {full.length - simple.length} internal spans</label>}
-    {tab === "Graph" ? (ordered.length > 0 && <Graph key={String(all)} ordered={ordered} active={focus.id} inspect={setActive} />) : <>
+    {simple.length < full.length && <label><input type="checkbox" checked={ordered === full} onChange={e => {setAll(e.target.checked); setActive("");}} /> Show {full.length - simple.length} internal spans</label>}
+    {tab === "Graph" ? <Graph key={String(all)} ordered={ordered} active={focus?.id ?? ""} inspect={setActive} /> : <>
     {ordered.length > 100 && <div className="tabs">
       <button disabled={!offset} onClick={() => setActive(ordered[offset-100][0].id)}>Previous</button>
       <small>{offset+1}–{Math.min(offset+100, ordered.length)} of {ordered.length}</small>
       <button disabled={offset+100 >= ordered.length} onClick={() => setActive(ordered[offset+100][0].id)}>Next</button>
     </div>}
     <div className="labels"><span>Operation</span><span>Timeline</span><span>Duration</span></div>
-    {ordered.slice(offset, offset+100).map(([s, depth]) =>
-      <button className="row" key={s.id} onClick={() => setActive(s.id)} aria-pressed={focus === s}>
-        <span style={{paddingLeft: Math.min(depth, 5) * 8}}>
-          <strong className={s.failed ? "error" : ""}>{depth > 0 && "↳ "}{s.name}{s.failed && " · failed"}</strong>
-          <small>{s.kind || "other"} · {s.input} in / {s.output} out</small>
-        </span>
-        <span className="track"><i style={{left: percent(s.start - trace.start), width: percent(s.end - s.start), background: s.failed ? "#cc4450" : undefined}} /></span>
-        <code>{ms(s)}</code>
-      </button>)}
+    <Rows rows={ordered.slice(offset, offset+100)} start={trace.start} scale={trace.end - trace.start} focus={focus} pick={s => setActive(s.id)} />
+    </>}
     </>}
     </>}
   </article>
-    {tab === "LangGraph" ? event && <EventInspector events={events} selected={event} /> : focus && <aside className="inspector">
+    {tab === "Pauses & state" ? event && <EventInspector events={events} selected={event} /> : steps && focus && <aside className="inspector">
       <small>SPAN INSPECTOR</small>
       <strong>{focus.name}</strong>
       {focus.model && <p>{focus.model}</p>}
@@ -315,8 +391,11 @@ function App() {
           const history = sessions && chat && sid;
           const version = JSON.stringify(history ? runs : run ?? null);
           if (version !== detailVersion || Date.now() >= expiry) {
-            const detail = history ? await read(`sessions/${sid}/history`,signal)
-              : run ? await read("traces/" + run.trace_id,signal) : [];
+            const detail = history ? await Promise.all(["steps","history"].map(part => read(`sessions/${sid}/${part}`,signal))).then(([steps, texts]: Span[][]) => {
+                const key = (s: Span) => s.trace_id + s.id;
+                const kept = new Map(texts.map(s => [key(s), s]));
+                return steps.map(s => kept.get(key(s)) ?? s).reverse();
+              }) : run ? await read("traces/" + run.trace_id,signal) : [];
             if (signal.aborted) return;
             expiry = Infinity;
             for (const span of detail) if (span.content) {
@@ -486,7 +565,7 @@ function App() {
             <small className={t.failed ? "error" : ""}>{t.failed ? "Failed" : "No errors"} · {new Date(t.start / 1000).toLocaleString()}</small>
           </button>)}
       </aside>
-      {sessions && chat && group ? <Thread session={group} turns={turns} spans={spans} inspect={(span, trace) => openTrace(trace, span)} />
+      {sessions && chat && group ? <Thread key={group.session_id} session={group} turns={turns} spans={spans} inspect={(span, trace) => openTrace(trace, span)} />
         : current ? <Debugger key={current.trace_id} initial={initial} trace={current} spans={currentSpans} />
         : interval ? <article className="history"><h2>No traces on this page</h2><p>Return to Analytics to refresh the selection.</p></article>
         : sessions ? <article className="history"><h2>No session traces yet</h2><p>Start a new CLI session from Integrations or pass a UUID as session_id to the Python client. Ungrouped traces stay in Explorer.</p></article>

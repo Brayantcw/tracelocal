@@ -274,6 +274,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .layer(axum::Extension(cache))
         .route("/api/v1/sessions", get(storage::sessions))
         .route("/api/v1/sessions/{id}", get(storage::turns))
+        .route("/api/v1/sessions/{id}/steps", get(storage::steps))
         .route("/api/v1/sessions/{id}/history", get(storage::history))
         .route("/api/v1/integrations", get(storage::integrations))
         .route("/api/v1/gateway", get(storage::gateway))

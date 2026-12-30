@@ -76,7 +76,8 @@ def capture(output, executable, gateway=False):
                     except ValueError:
                         pass
             assert not client.dropped
-            page.locator("article").get_by_text("summarize", exact=False).first.wait_for()
+            page.locator("article .steps").wait_for()
+            assert not page.locator("article .entry.arguments").is_visible()
             requests = []
             page.on("request", lambda r: requests.append(r.url))
             page.wait_for_timeout(2250)
@@ -93,41 +94,54 @@ def capture(output, executable, gateway=False):
               delete document.hidden;
               document.dispatchEvent(new Event('visibilitychange'));
             }""")
-            page.locator(".step").filter(has_text="summarize").wait_for()
+            page.locator("article .steps").wait_for()
             assert any("/api/v1/traces/" in path for path in requests)
-            page.locator(".step").filter(has_text="summarize").click()
+            assert page.get_by_text("Graph", exact=True).count() == 0  # the graph belongs to the session
+            page.get_by_text("Execution", exact=True).click()
+            page.locator(".row").filter(has_text="summarize").click()
             page.locator(".inspector strong").get_by_text("summarize").wait_for()
-            page.get_by_label("Collapse review").click()
-            assert page.locator(".step").count() == 3
-            page.get_by_label("Expand review").click()
-            page.locator(".step").filter(has_text="lookup").click()
+            page.locator(".row").filter(has_text="lookup").click()
             for name, width, height in [("desktop", 1360, 820), ("mobile", 390, 844)]:
                 page.set_viewport_size({"width": width, "height": height})
-                if name == "mobile":
-                    page.locator(".graph").scroll_into_view_if_needed()
-                    page.get_by_title("fit view").click()
-                    page.wait_for_timeout(350)
                 page.screenshot(path=output / f"{name}.png")
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             page.set_viewport_size({"width": 1360, "height": 820})
             page.get_by_text("Sessions", exact=True).click()
             page.get_by_text("6 traces", exact=True).wait_for()
-            page.locator(".entry.user").nth(5).wait_for()
+            page.locator(".turn").nth(5).wait_for()
             assert page.locator(".turns button").count() == 6
+            assert page.locator(".turn[open]").count() == 3  # only the latest turns of a long session
             page.screenshot(path=output / "history.png")
-            page.locator(".entry.arguments button").first.click()
+            page.locator(".thread-bar").get_by_text("Graph", exact=True).click()
+            page.locator(".step.session").wait_for()
+            assert page.locator(".graph").get_by_label("Expand", exact=False).count() == 6
+            page.get_by_title("fit view").click()
+            page.wait_for_timeout(350)
+            page.screenshot(path=output / "session-graph.png")
+            page.locator(".thread-bar").get_by_text("Execution", exact=True).click()
+            page.get_by_text("Expand all", exact=True).click()
+            assert page.locator(".turn[open] .row").count() == 6 * 4 - 2
+            page.screenshot(path=output / "session-execution.png")
+            page.locator(".thread-bar").get_by_text("Conversation", exact=True).click()
+            page.locator(".entry.user").nth(5).wait_for()
+            page.get_by_text("Collapse all", exact=True).click()
+            assert page.locator(".turn[open]").count() == 0
+            page.locator(".turn > summary").first.click()
+            page.locator(".turn[open] .steps > summary").click()
+            page.locator(".turn[open] .entry.arguments .link").click()
             page.locator(".inspector strong").get_by_text("lookup").wait_for()
             page.screenshot(path=output / "sessions.png")
             page.get_by_text("Create demo session").click()
             page.get_by_text("2 traces", exact=True).wait_for()
             page.locator(".turns button").nth(1).click()
-            page.locator(".step").filter(has_text="Multiply").click()
+            page.get_by_text("Execution", exact=True).click()
+            page.locator(".row").filter(has_text="Multiply").click()
             page.locator(".inspector").get_by_text("782", exact=True).wait_for()
             page.screenshot(path=output / "demo.png")
             page.locator(".session > button").nth(1).click()
             page.locator(".turns button").nth(5).wait_for()
             page.locator(".session > button").nth(1).click()  # clicking the open session keeps it
-            page.locator(".entry.user").nth(5).wait_for()
+            page.locator(".turn[open] .entry.user").nth(2).wait_for()
             page.get_by_text("Explorer", exact=True).click()
             page.get_by_text("Open session", exact=True).click()
             page.locator(".session > button[aria-expanded=true]").wait_for()
@@ -136,6 +150,7 @@ def capture(output, executable, gateway=False):
             page.get_by_label("Filter traces").fill("research")
             page.get_by_text("Conversation", exact=True).click()
             page.locator("article").get_by_text("17 × 23 = 391.").wait_for()
+            page.locator(".steps > summary").click()
             assert "[redacted]" in page.locator(".arguments").inner_text()
             for width in (1360, 390):
                 page.set_viewport_size({"width": width, "height": 1500 if width == 390 else 980})
@@ -188,8 +203,14 @@ def capture(output, executable, gateway=False):
             page.set_viewport_size({"width": 390, "height": height})
             page.screenshot(path=output / "setup-mobile.png")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            with Client(port=int(url.split(":")[-1]), names=names, capture="redacted") as client:
+                with client.span("research", "AGENT") as agent:
+                    agent.update(user="Summarize this.", assistant="A long answer. " * 200)
             page.get_by_text("Explorer", exact=True).click()
             page.get_by_label("Failed only").uncheck()
+            page.get_by_label("Filter traces").fill("research")
+            page.get_by_text("Show all 3,000 characters", exact=True).click()
+            page.get_by_text("Show less", exact=True).wait_for()
             page.get_by_label("Filter traces").fill("")
             page.get_by_label("Source", exact=True).select_option("claude")
             page.locator("article").get_by_text("Model request", exact=False).first.wait_for()

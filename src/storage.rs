@@ -511,6 +511,26 @@ pub async fn history(
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
+/// Timing and metadata of a session's steps, without content or LangGraph events.
+pub async fn steps(
+    State(db): State<SqlitePool>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<Span>>, StatusCode> {
+    sqlx::query_as(
+        "SELECT trace_id,id,parent,name,kind,start,end,failed,input,output,source,session_id,graph,gateway,model,usage_mask,
+        NULL AS content, NULL AS expires
+        FROM spans WHERE graph IS NULL AND trace_id IN
+        (SELECT trace_id FROM session_traces JOIN traces USING(trace_id)
+         WHERE session_id=? ORDER BY traces.start DESC, trace_id LIMIT 100)
+        ORDER BY start DESC, id LIMIT 2000",
+    )
+    .bind(id)
+    .fetch_all(&db)
+    .await
+    .map(Json)
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
 pub async fn turns(
     State(db): State<SqlitePool>,
     Path(id): Path<String>,
