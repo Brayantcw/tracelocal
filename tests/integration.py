@@ -362,12 +362,29 @@ class Integration(unittest.TestCase):
         self.assertEqual({s["trace_id"] for s in steps}, {t["trace_id"] for t in turns})
         self.assertEqual(sorted(s["kind"] for s in steps), ["agent", "agent", "llm", "llm"])
         self.assertFalse(any("content" in s for s in steps))
+        self.assertEqual(sum(bool(s["expires"]) for s in steps), 2)
         db = sqlite3.connect(self.directory / "db")
         with db:
             db.execute("UPDATE spans SET expires=0 WHERE expires IS NOT NULL")
         db.close()
         self.assertEqual(json.loads(self.request(session + "/history")[1]), [])
+        expired = json.loads(self.request(session + "/steps")[1])
+        self.assertEqual(sum(s["expires"] == 0 for s in expired), 2)
+        self.assertEqual(sum(s["expires"] is None for s in expired), 2)
         self.assertEqual(len(json.loads(self.request(session)[1])), 2)
+
+    def test_include_older_session(self):
+        with sqlite3.connect(self.directory / "db") as db:
+            db.executemany("""INSERT INTO spans
+                (trace_id,id,parent,name,kind,start,end,failed,input,output,session_id)
+                VALUES (?, 'root', '', 'agent', 'agent', ?, ?, 0, 0, 0, ?)""",
+                [(str(i), i, i + 1, f"other-{i:032x}") for i in range(101)])
+        oldest = f"other-{0:032x}"
+        recent = json.loads(self.request("/api/v1/sessions")[1])
+        self.assertNotIn(oldest, [s["session_id"] for s in recent])
+        selected = json.loads(self.request("/api/v1/sessions?include=" + oldest)[1])
+        self.assertEqual(selected[:-1], recent[:99])
+        self.assertEqual(selected[-1]["session_id"], oldest)
 
     def test_redacted_cli(self):
         req = ExportTraceServiceRequest.FromString(samples("private"))

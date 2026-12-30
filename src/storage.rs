@@ -1,6 +1,6 @@
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
 };
 use serde::Serialize;
@@ -156,7 +156,7 @@ pub async fn open(path: &std::path::Path, days: u32) -> sqlx::Result<SqlitePool>
 }
 
 async fn purge(tx: &mut sqlx::SqliteConnection, days: u32) -> sqlx::Result<()> {
-    sqlx::query("UPDATE spans SET content=NULL, expires=NULL WHERE expires<=unixepoch()")
+    sqlx::query("UPDATE spans SET content=NULL WHERE expires<=unixepoch() AND content IS NOT NULL")
         .execute(&mut *tx)
         .await?;
     let cutoff: i64 = sqlx::query_scalar("SELECT unixepoch()-?*86400")
@@ -423,7 +423,7 @@ pub async fn detail(
     sqlx::query_as(
         "SELECT trace_id,id,parent,name,kind,start,end,failed,input,output,source,session_id,graph,gateway,model,usage_mask,
         CASE WHEN expires>unixepoch() THEN content END AS content,
-        CASE WHEN expires>unixepoch() THEN expires END AS expires
+        CASE WHEN expires<=unixepoch() THEN 0 ELSE expires END AS expires
         FROM spans WHERE trace_id=? ORDER BY start, id LIMIT 2000",
     )
     .bind(id)
@@ -476,7 +476,15 @@ pub struct Session {
     failures: i64,
 }
 
-pub async fn sessions(State(db): State<SqlitePool>) -> Result<Json<Vec<Session>>, StatusCode> {
+#[derive(serde::Deserialize)]
+pub struct SessionQuery {
+    include: Option<String>,
+}
+
+pub async fn sessions(
+    State(db): State<SqlitePool>,
+    Query(query): Query<SessionQuery>,
+) -> Result<Json<Vec<Session>>, StatusCode> {
     sqlx::query_as(
         // A session is named after its first trace.
         "SELECT latest.*, (SELECT name FROM session_traces m JOIN traces USING(trace_id)
@@ -485,9 +493,10 @@ pub async fn sessions(State(db): State<SqlitePool>) -> Result<Json<Vec<Session>>
         FROM (SELECT session_id, source, min(start) AS start, max(end) AS end,
             count(*) AS count, sum(tokens) AS tokens, sum(failed) AS failures
             FROM session_traces JOIN traces USING(trace_id)
-            GROUP BY session_id, source ORDER BY end DESC, session_id LIMIT 100) latest
+            GROUP BY session_id, source ORDER BY session_id=? DESC, end DESC, session_id LIMIT 100) latest
         ORDER BY latest.end DESC, latest.session_id",
     )
+    .bind(query.include)
     .fetch_all(&db)
     .await
     .map(Json)
@@ -518,7 +527,7 @@ pub async fn steps(
 ) -> Result<Json<Vec<Span>>, StatusCode> {
     sqlx::query_as(
         "SELECT trace_id,id,parent,name,kind,start,end,failed,input,output,source,session_id,graph,gateway,model,usage_mask,
-        NULL AS content, NULL AS expires
+        NULL AS content, CASE WHEN expires<=unixepoch() THEN 0 ELSE expires END AS expires
         FROM spans WHERE graph IS NULL AND trace_id IN
         (SELECT trace_id FROM session_traces JOIN traces USING(trace_id)
          WHERE session_id=? ORDER BY traces.start DESC, trace_id LIMIT 100)

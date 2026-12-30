@@ -192,12 +192,14 @@ code { text-align: right }
 .graph .step { --accent: #4a6aa2; border: 1px solid #bed0dd; border-top: 4px solid var(--accent); padding: 10px 13px; border-radius: 10px; text-align: left; color: #17263c; font: 15px system-ui; cursor: pointer }
 .graph .step.agent { --accent: #087d71 }
 .graph .step.tool { --accent: #8055bd }
+.graph .step.failed { --accent: #be3646; border-color: var(--accent) }
 .graph .step.current { outline: 2px solid var(--accent); box-shadow: 0 5px 12px #102b4a22 }
 .graph .step strong { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .graph .step small { margin: 3px 0; font-size: 12px }
 .graph .step small:first-of-type { color: var(--accent); font-size: 11px; text-transform: uppercase; letter-spacing: .8px; font-weight: bold }
 .graph .react-flow__handle { background: var(--accent) }
 .graph button { margin: 0 }
+.graph .calls { float: right; width: 58px; padding: 1px; margin: 0 4px; font-size: 12px; color: var(--accent) }
 .graph .fold { float: right; width: 23px; padding: 0; text-align: center; color: var(--accent) }
 @media (max-width: 1150px) {
   .workspace { grid-template-columns: 245px minmax(0, 1fr) }

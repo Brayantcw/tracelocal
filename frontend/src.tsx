@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { Graph } from "./Graph";
+import { Graph, type GraphView } from "./Graph";
 import { Projects, Compare, ReleaseFilters, labelsQuery, tag, unfiltered, type Release, type Comparison } from "./Projects";
 import type { Policy } from "./Access";
 import { Analytics, type Report, type View } from "./Analytics";
@@ -89,22 +89,27 @@ function Tabs({ names, active, choose }: { names: string[]; active: string; choo
     <button key={name} aria-pressed={active === name} onClick={() => choose(name)}>{name}</button>)}</div>;
 }
 
-function Thread({ session, turns, spans, inspect }: { session: Session; turns: Trace[]; spans: Span[]; inspect: Inspect }) {
+function Thread({ session, turns, spans, inspect, detail }: {
+  session: Session; turns: Trace[]; spans: Span[]; inspect: Inspect; detail?: ReactNode;
+}) {
   const [chosen, setTab] = useState("");
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
+  const graphView = useRef<GraphView>({});
   const retained = spans.some(s => s.content);
   const tab = chosen || (retained ? "Conversation" : "Execution");
   const first = session.count - turns.length + 1;
-  const items = useMemo(() => turns.map(trace => {
+  const showingTrace = !!detail;
+  const items = useMemo(() => showingTrace ? [] : turns.map(trace => {
     const own = spans.filter(s => s.trace_id === trace.trace_id);
     const question = own.flatMap(s => s.content ?? []).find(e => e.role === "user")?.body;
     return { trace, spans: own, steps: visibleSteps(own).simple, title: typeof question === "string" ? question : trace.name };
-  }), [turns, spans]);
+  }), [turns, spans, showingTrace]);
   // Long sessions start with only the latest turns open.
   const isOpen = (i: number) => toggled[turns[i].trace_id] ?? (turns.length <= 5 || i >= turns.length - 3);
   const allOpen = turns.every((_, i) => isOpen(i));
   const longest = Math.max(1, ...turns.map(t => t.end - t.start));
   const graph = useMemo(() => items.map(i => i.steps), [items]);
+  if (showingTrace) return detail;
   return <article className="history">
     <small>SESSION · {session.session_id.split("-")[1]}</small>
     <h2>{session.name}</h2>
@@ -117,10 +122,10 @@ function Thread({ session, turns, spans, inspect }: { session: Session; turns: T
         {tab !== "Graph" && turns.length > 1 && <button onClick={() =>
           setToggled(Object.fromEntries(turns.map(t => [t.trace_id, !allOpen])))}>{allOpen ? "Collapse all" : "Expand all"}</button>}
       </div>
-      {tab === "Graph" ? <><p>The parts of the agent this session has used, each shown once under what called it. Select one to open its latest call.</p>
-        <Graph traces={graph} inspect={s => inspect(s.id, s.trace_id)} /></>
+      {tab === "Graph" ? <><p>Each step appears once under its caller. Select a step to open its latest call or use Calls to inspect an earlier one.</p>
+        <Graph traces={graph} saved={graphView} inspect={s => inspect(s.id, s.trace_id)} /></>
       : <>
-        {tab === "Conversation" && (retained ? <Expiry /> : <NoMessages />)}
+        {tab === "Conversation" && (retained ? <Expiry /> : <NoMessages spans={spans} />)}
         {tab === "Execution" && <p>Bars share one scale, so you can compare turns. Waiting time between turns is left out.</p>}
         {items.map(({ trace: t, spans: own, steps, title }, i) => <details key={t.trace_id} className="turn" open={isOpen(i)}>
           <summary onClick={e => { e.preventDefault(); setToggled({ ...toggled, [t.trace_id]: !isOpen(i) }); }}>
@@ -130,7 +135,13 @@ function Thread({ session, turns, spans, inspect }: { session: Session; turns: T
           <div className="turn-info"><small>{new Date(t.start / 1000).toLocaleString()} · {t.tokens.toLocaleString()} reported tokens</small>
             <button onClick={() => inspect("", t.trace_id)}>Open trace</button></div>
           {tab === "Execution" ? <Rows rows={steps} start={t.start} scale={longest} pick={s => inspect(s.id, t.trace_id)} />
-            : own.some(s => s.content) ? <Conversation spans={own} inspect={inspect} /> : retained && <small>No messages kept for this trace.</small>}
+            : <>
+              {own.length === 0 && <small>No steps in this session preview. Open the trace for details.</small>}
+              {own.some(s => s.expires && !s.content) && <small>Only the latest 200 message spans are shown. Open the trace to see omitted messages.</small>}
+              {own.some(s => s.expires === 0) && <small>Messages expired after 24 hours.</small>}
+              {own.some(s => s.content) ? <Conversation spans={own} inspect={inspect} />
+                : retained && own.length > 0 && own.every(s => s.expires == null) && <small>No messages captured for this trace.</small>}
+            </>}
         </details>)}
       </>}
     </>}
@@ -139,7 +150,7 @@ function Thread({ session, turns, spans, inspect }: { session: Session; turns: T
 
 const Expiry = () => <small>Redacted locally · Messages expire 24 hours after receipt</small>;
 
-const NoMessages = () => <section className="profile"><strong>No retained messages</strong>
+const NoMessages = ({ spans }: { spans: Span[] }) => <section className="profile"><strong>{spans.some(s => s.expires === 0) ? "Messages expired" : "No retained messages"}</strong>
   <p>Messages are off by default, and expire after 24 hours. To keep them, turn on redacted capture in Integrations before starting a new session. Execution still shows every step.</p></section>;
 
 function Text({ children: text }: { children: string }) {
@@ -155,7 +166,7 @@ function Conversation({ spans, inspect }: { spans: Span[]; inspect: Inspect }) {
   const entries = spans.flatMap(span => (span.content ?? []).map(entry => ({
     ...entry, span, time: ["user", "arguments"].includes(entry.role) ? span.start : span.end
   }))).sort((a,b) => a.time - b.time);
-  if (!entries.length) return <NoMessages />;
+  if (!entries.length) return <NoMessages spans={spans} />;
   // Show the question and the final answer. What happened in between is one line until opened.
   const from = entries[0].role === "user" ? 1 : 0;
   const to = entries.length - (entries.length > from && entries.at(-1)!.role === "assistant" ? 1 : 0);
@@ -267,13 +278,13 @@ function App() {
   const [filter, setFilter] = useState("");
   const [failedOnly, setFailedOnly] = useState(false);
   const [page, setPage] = useState("Explorer");
-  const [groups, setGroups] = useState<Session[]>([]);
+  const [groups, setGroups] = useState<Session[]>();
   const [session, setSession] = useState("");
   const [chat, setChat] = useState(false);
   const [creating, setCreating] = useState(false);
   const [initial, setInitial] = useState("");
   const sessions = page === "Sessions";
-  const group = groups.find(g => g.session_id === session) ?? groups[0];
+  const group = groups?.find(g => g.session_id === session);
   const turns = useMemo(() => sessions ? [...traces].reverse() : [], [sessions, traces]);
   const [activity, setActivity] = useState([]);
   const [gateway, setGateway] = useState<GatewayData>();
@@ -374,8 +385,12 @@ function App() {
           const stats = await read("integrations", signal);
           if (!signal.aborted) setActivity(stats);
         } else {
-          const list: Session[] = sessions ? await read("sessions", signal) : [];
-          const sid = list.find(g => g.session_id === session)?.session_id ?? list[0]?.session_id;
+          const list: Session[] = sessions ? await read(session ? `sessions?include=${encodeURIComponent(session)}` : "sessions", signal) : [];
+          const sid = session ? list.find(g => g.session_id === session)?.session_id : list[0]?.session_id;
+          if (sessions && !session && sid && !signal.aborted) {
+            setSession(sid);
+            return;
+          }
           const drill = interval ? await read(`analytics/traces?start=${interval.start}&end=${interval.end}&source=${view.source}&failed=${view.failed}&page=${interval.page}&${labelsQuery(view.labels)}`,signal) : null;
           const runs: Trace[] = drill ? drill.traces : sessions ? (sid ? await read("sessions/" + sid, signal) : []) : await read("traces?" + labelsQuery(labels), signal);
           const next = JSON.stringify([runs,list]);
@@ -441,12 +456,13 @@ function App() {
     compare(undefined);
     setIntervalView(window);
     setMore(false); setError("");
-    setPage(name); setTraces([]); setGroups([]); setSpans([]); openTrace("");
+    setPage(name); setTraces([]); setGroups(undefined); setSpans([]); openTrace("");
     setChat(name === "Sessions");
     globalThis.scrollTo(0,0);
   }
   function openSession(id: string) {
     if (chat && id === group?.session_id) return;
+    if (!groups?.some(g => g.session_id === id)) setGroups(undefined);
     setTraces([]); setSession(id); setSpans([]); openTrace(""); setChat(true);
   }
   function openTrace(id: string, span = "") {
@@ -503,7 +519,7 @@ function App() {
         </div>
         <button onClick={() => navigate("Analytics")}>Back to analytics</button>
       </section> : sessions ? <section>
-        <div className="heading"><h1>Sessions</h1><small>Latest 100 sessions · Each holds the traces of one conversation or agent run</small>
+        <div className="heading"><h1>Sessions</h1><small>Up to 100 recent sessions including your selection · Each holds the traces of one conversation or agent run</small>
           <button className="demo" disabled={creating} onClick={createDemo}>Create demo session</button>
         </div>
       </section> : <Overview traces={traces} />}
@@ -517,6 +533,7 @@ function App() {
         {current?.session_id && !sessions && !interval && <button onClick={() => {
           navigate("Sessions"); openSession(current.session_id!);
         }}>Open session</button>}
+        {sessions && group && !chat && <button onClick={() => openSession(group.session_id)}>Back to session</button>}
         {current && !chat && (!baseline ? <button onClick={()=>pin(current)}>Pin as baseline</button>
           : <button disabled={baseline.trace_id===current.trace_id} onClick={()=>compareTo(current).catch(()=>{
             pin(undefined);setError("Trace comparison unavailable. Select two retained traces.");
@@ -537,7 +554,7 @@ function App() {
         </select>
         <label><input type="checkbox" checked={failedOnly} onChange={e => setFailedOnly(e.target.checked)} /> Failed only</label>
         </>}
-        {sessions ? groups.map(g => {
+        {sessions ? groups?.map(g => {
           const open = g === group;
           return <section key={g.session_id} className="session">
             <button aria-expanded={open} aria-pressed={open && chat} onClick={() => openSession(g.session_id)}>
@@ -560,9 +577,12 @@ function App() {
             <small className={t.failed ? "error" : ""}>{t.failed ? "Failed" : "No errors"} · {new Date(t.start / 1000).toLocaleString()}</small>
           </button>)}
       </aside>
-      {sessions && chat && group ? <Thread key={group.session_id} session={group} turns={turns} spans={spans} inspect={(span, trace) => openTrace(trace, span)} />
+      {sessions && group ? <Thread key={group.session_id} session={group} turns={turns} spans={spans} inspect={(span, trace) => openTrace(trace, span)}
+        detail={!chat && current && <Debugger key={current.trace_id} initial={initial} trace={current} spans={currentSpans} />} />
         : current ? <Debugger key={current.trace_id} initial={initial} trace={current} spans={currentSpans} />
         : interval ? <article className="history"><h2>No traces on this page</h2><p>Return to Analytics to refresh the selection.</p></article>
+        : sessions && !groups ? <article className="history" role="status">{error ? "Could not load sessions." : "Loading sessions…"}</article>
+        : sessions && session ? <article className="history"><h2>Session unavailable</h2><p>Select another session from the list.</p></article>
         : sessions ? <article className="history"><h2>No session traces yet</h2><p>Start a new CLI session from Integrations or pass a UUID as session_id to the Python client. Ungrouped traces stay in Explorer.</p></article>
         : traces.length ? <article><h2>No matching traces</h2><p>Clear the search or change the failure filter.</p></article>
         : <article><h2>Waiting for traces</h2><p>Run the Python example or send OTLP to this server. Refreshes every two seconds.</p></article>}

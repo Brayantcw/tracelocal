@@ -112,13 +112,33 @@ def capture(output, executable, gateway=False):
             assert page.locator(".turns button").count() == 6
             assert page.locator(".turn[open]").count() == 3  # only the latest turns of a long session
             page.screenshot(path=output / "history.png")
+            def newer_session(route):
+                groups = route.fetch().json()
+                newest = dict(groups[0], name="Incoming session", session_id="other-" + secrets.token_hex(16))
+                route.fulfill(json=[newest, *groups])
+
+            page.route("**/api/v1/sessions?*", newer_session, times=1)
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+            page.get_by_text("Incoming session", exact=True).wait_for()
+            assert page.locator(".session > button").nth(1).get_attribute("aria-expanded") == "true"
             page.locator(".thread-bar").get_by_text("Graph", exact=True).click()
-            page.locator(".step").nth(3).wait_for()
-            assert page.locator(".step").count() == 4  # each part once: agent, lookup, review, summarize
-            page.locator(".step").filter(has_text="lookup").get_by_text("6 calls", exact=False).wait_for()
-            page.locator(".step").filter(has_text="lookup").get_by_text("1 failed", exact=False).wait_for()
-            page.get_by_label("Collapse review").click()
-            assert page.locator(".step").count() == 3
+            page.locator(".step").nth(7).wait_for()
+            assert page.locator(".step").count() == 8  # research and review have separate subtrees
+            lookup = page.locator(".step.failed").filter(has_text="lookup")
+            lookup.get_by_text("3 calls", exact=False).wait_for()
+            lookup.get_by_text("1 failed", exact=False).wait_for()
+            page.get_by_label("Collapse review").last.click()
+            assert page.locator(".step").count() == 7
+            page.get_by_title("zoom in").click()
+            page.wait_for_timeout(350)
+            viewport = page.locator(".react-flow__viewport")
+            transform = viewport.evaluate("el => el.style.transform")
+            lookup.locator("select").select_option("1")
+            page.locator(".inspector strong").get_by_text("lookup").wait_for()
+            assert "Failed" in page.locator(".turns button[aria-pressed=true]").inner_text()
+            page.get_by_text("Back to session", exact=True).click()
+            page.get_by_label("Expand review").wait_for()
+            assert viewport.evaluate("el => el.style.transform") == transform
             page.get_by_label("Expand review").click()
             page.get_by_title("fit view").click()
             page.wait_for_timeout(350)
@@ -296,11 +316,12 @@ def capture(output, executable, gateway=False):
             page.locator(".rates input").first.fill("1")
             page.locator(".rates input").last.fill("2")
             page.get_by_text("Estimated cost · partial", exact=True).wait_for()
-            with Client(port=int(url.split(":")[-1]), names=names) as client:
+            with Client(port=int(url.split(":")[-1]), names=names, capture="redacted",
+                        session_id=secrets.token_hex(16)) as client:
                 with client.span("research", "AGENT"):
                     for _ in range(205):
-                        with client.span("lookup", "TOOL"):
-                            pass
+                        with client.span("lookup", "TOOL") as tool:
+                            tool.update(result={"product": 391})
             page.set_viewport_size({"width": 1360, "height": 900})
             page.get_by_text("Explorer", exact=True).click()
             page.get_by_label("Source", exact=True).select_option("other")
@@ -313,6 +334,10 @@ def capture(output, executable, gateway=False):
             page.get_by_text("Previous", exact=True).click()
             assert page.locator(".row").first.get_attribute("aria-pressed") == "true"
             page.screenshot(path=output / "timeline.png")
+            page.get_by_text("Open session", exact=True).click()
+            page.get_by_text("Only the latest 200 message spans", exact=False).wait_for()
+            page.get_by_text("Open trace", exact=True).click()
+            page.locator(".entry.result").nth(204).wait_for(state="attached")
             server.terminate()
             server.wait(timeout=5)
             server.stdout.close()

@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { Background, Controls, ReactFlow, type Edge, type Node } from "@xyflow/react";
+import { useMemo, useState, type RefObject } from "react";
+import { Background, Controls, ReactFlow, type Edge, type Node, type Viewport } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import type { Span } from "./src";
 
@@ -36,18 +36,9 @@ function layout(ordered: [Part, number][], folded: Set<string>) {
   return visible;
 }
 
-function sharedName(names: string[]) {
-  if (new Set(names).size === 1) return names[0];
-  // "Booking agent: search" and "Booking agent: confirm" are both the "Booking agent".
-  let n = 0;
-  while (names.every(name => n < name.length && name[n] === names[0][n])) n++;
-  return names[0].slice(0, n).match(/^(.*\w)\W+\w*$/)?.[1] ?? "Agent";
-}
-
 /** Merge every call into the part of the agent it belongs to, so each part appears once under its caller. */
 function agentMap(traces: [Span, number][][]): [Part, number][] {
   type Node = { part: Part; children: Map<string, Node> };
-  const roots: Span[] = [];
   const top: Node = { part: undefined!, children: new Map() };
   for (const steps of traces) {
     const stack: [Node, number][] = [];
@@ -55,8 +46,7 @@ function agentMap(traces: [Span, number][][]): [Part, number][] {
       while (stack.length && stack.at(-1)![1] >= depth) stack.pop();
       const caller = stack.at(-1)?.[0];
       const siblings = (caller ?? top).children;
-      const key = caller ? `${span.kind}:${span.name}` : "agent";
-      if (!caller) roots.push(span);
+      const key = `${span.kind}:${encodeURIComponent(span.name)}`;
       let node = siblings.get(key);
       if (!node) {
         node = { part: { ...span, id: caller ? `${caller.part.id}/${key}` : key, calls: [], failures: 0 }, children: new Map() };
@@ -72,30 +62,31 @@ function agentMap(traces: [Span, number][][]): [Part, number][] {
     result.push([node.part, depth]);
     for (const child of node.children.values()) walk(child, depth + 1);
   };
-  for (const root of top.children.values()) {
-    root.part.name = sharedName(roots.map(r => r.name));
-    walk(root, 0);
-  }
+  for (const root of top.children.values()) walk(root, 0);
   return result;
 }
 
-export function Graph({ traces, active, inspect }: {
-  traces: [Span, number][][]; active?: Span; inspect: (latest: Span) => void;
+export type GraphView = { folded?: Set<string>; viewport?: Viewport };
+
+export function Graph({ traces, active, inspect, saved }: {
+  traces: [Span, number][][]; active?: Span; inspect: (call: Span) => void; saved?: RefObject<GraphView>;
 }) {
-  const [folded, setFolded] = useState(new Set<string>());
+  const [folded, setFolded] = useState(() => saved?.current.folded ?? new Set<string>());
+  const [viewport] = useState(() => saved?.current.viewport);
   const ordered = useMemo(() => agentMap(traces), [traces]);
   const edges: Edge[] = [];
   const branches = useMemo(() => layout(ordered, folded), [ordered, folded]);
   const nodes: Node[] = branches.map(({span, children, x, depth}) => {
     const collapsed = folded.has(span.id);
+    const calls = span.calls;
     if (!collapsed) for (const child of children) {
       edges.push({ id: child.span.id, source: span.id, target: child.span.id,
-        style: { stroke: "#7893ad", strokeWidth: 1.8 },
+        style: { stroke: child.span.failures ? "#be3646" : "#7893ad", strokeWidth: 1.8 },
         type: "smoothstep" });
     }
     return {
       id: span.id, position: { x, y: depth * 148 }, width: 183, height: 94,
-      className: `step ${span.kind} ${active && span.calls.includes(active) ? "current" : ""}`,
+      className: `step ${span.kind} ${span.failures ? "failed" : ""} ${active && span.calls.includes(active) ? "current" : ""}`,
       ariaLabel: span.name,
       data: { label: <>
         {children.length > 0 && <button className="nodrag fold" aria-label={`${collapsed ? "Expand" : "Collapse"} ${span.name}`}
@@ -103,8 +94,16 @@ export function Graph({ traces, active, inspect }: {
             event.stopPropagation();
             const next = new Set(folded);
             if (collapsed) next.delete(span.id); else next.add(span.id);
+            if (saved) saved.current.folded = next;
             setFolded(next);
           }}>{collapsed ? "+" : "−"}</button>}
+        {calls.length > 1 && <select className="nodrag calls" aria-label={`Inspect ${span.name} call`} value=""
+          onClick={event => event.stopPropagation()} onChange={event => inspect(calls[Number(event.target.value)])}>
+          <option value="" disabled>Calls</option>
+          {calls.map((call, i) => <option key={i} value={i}>
+            {i + 1}. {new Date(call.start / 1000).toLocaleTimeString()} · {((call.end - call.start) / 1000).toFixed(1)} ms{call.failed && " · Failed"}
+          </option>)}
+        </select>}
         <small>{span.kind || "other"}</small>
         <strong title={span.name}>{span.name}</strong>
         <small>{span.calls.length === 1 ? "1 call ·" : `${span.calls.length} calls · avg`} {(span.calls.reduce((sum, c) => sum + c.end - c.start, 0) / span.calls.length / 1000).toFixed(1)} ms{span.failures > 0 && <span className="error"> · {span.failures} failed</span>}</small>
@@ -117,7 +116,8 @@ export function Graph({ traces, active, inspect }: {
   }
   return <div className="graph">
     <ReactFlow nodes={nodes} edges={edges} nodesDraggable={false} nodesConnectable={false}
-      fitView fitViewOptions={{ padding: .14, maxZoom: 1.15, minZoom: .5 }} minZoom={.05}
+      defaultViewport={viewport} fitView={!viewport} fitViewOptions={{ padding: .14, maxZoom: 1.15, minZoom: .5 }} minZoom={.05}
+      onMoveEnd={(_, next) => { if (saved) saved.current.viewport = next; }}
       onlyRenderVisibleElements onNodeClick={(_, node) => open(node.id)}
       zoomOnDoubleClick={false}>
       <Background gap={18} color="#b4c8d9" />
