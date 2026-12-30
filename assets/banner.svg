@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 360" width="1280" height="360" font-family="Inter, -apple-system, 'Helvetica Neue', Arial, sans-serif">
+  <rect width="1280" height="360" fill="#10233b"/>
+  <text x="72" y="172" font-size="80" font-weight="700" letter-spacing="-2.5" fill="#fff">TraceLocal</text>
+  <text x="76" y="222" font-size="27" fill="#a9bdd3">See what your AI agent did.</text>
+  <text x="76" y="258" font-size="27" fill="#7be0c3">Traces stay on your machine.</text>
+  <g stroke="#24405f">
+    <path d="M660 62V298M796 62V298M932 62V298M1068 62V298M1204 62V298"/>
+  </g>
+  <g font-size="17" font-weight="600" fill="#fff">
+    <rect x="660" y="76" width="544" height="38" rx="7" fill="#138a78"/><text x="676" y="101">agent</text>
+    <rect x="676" y="126" width="250" height="38" rx="7" fill="#7e57c2"/><text x="692" y="151">tool</text>
+    <rect x="676" y="176" width="176" height="38" rx="7" fill="#7e57c2"/><text x="692" y="201">tool</text>
+    <rect x="938" y="226" width="258" height="38" rx="7" fill="#4a72b8"/><text x="954" y="251">model</text>
+  </g>
+</svg>

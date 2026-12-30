@@ -102,7 +102,7 @@ code { text-align: right }
 .gateway button { width: auto; padding: 8px 12px; margin: 0; color: #116c65; font-size: 14px; font-weight: 600 }
 .gateway button:hover { border-color: #139987 }
 .gateway .actions { margin: 16px 0 }
-.gateway .actions button { color: white }
+.gateway .actions button:first-child { color: white }
 .gateway .endpoint { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 14px; border-radius: 10px; background: #f4f7fa; margin: 8px 0 }
 .endpoint strong { min-width: 96px }
 .endpoint button { margin-left: auto }
