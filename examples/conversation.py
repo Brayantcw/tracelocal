@@ -16,5 +16,5 @@ with Client(names=["research", "lookup", "summarize"], capture="redacted") as cl
             reply.update(assistant="17 times 23 is 391.", input_tokens=18, output_tokens=8)
 
 if client.dropped:
-    raise SystemExit("Demo not acknowledged. Check the server and TRACELOCAL_KEY.")
+    raise SystemExit("Demo not acknowledged. Check --allow-redacted and TRACELOCAL_CAPTURE_KEY.")
 print("Open research > Conversation in TraceLocal.")
