@@ -76,8 +76,9 @@ def run():
             page.screenshot(path=output / "session.png")
             page.locator(".thread-bar").get_by_text("Graph", exact=True).click()
             page.locator(".step").filter(has_text="Reserve table").wait_for()
-            assert page.locator(".step").count() == 9
-            assert page.locator(".step").filter(has_text="Write reply").count() == 1
+            page.locator(".step").filter(has_text="Booking agent: search").wait_for()
+            page.locator(".step").filter(has_text="Booking agent: confirm").wait_for()
+            assert page.locator(".step").filter(has_text="Write reply").count() == 2
             page.screenshot(path=output / "graph.png")
             page.locator(".turns button").nth(1).click()
             page.get_by_text("Execution", exact=True).click()
@@ -100,6 +101,7 @@ def run():
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             page.screenshot(path=output / "mobile.png")
             page.locator(".session > button").click()
+            page.locator(".thread-bar").get_by_text("Conversation", exact=True).click()
             page.locator(".turn").nth(1).wait_for()
             page.set_viewport_size({"width": 1380, "height": 2100})
             page.screenshot(path=output / "history.png", full_page=True)

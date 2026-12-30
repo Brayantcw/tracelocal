@@ -364,8 +364,11 @@ steps of every turn on one time scale, without the time between turns.
 merged into one box with their count, average time and failures. It is built
 from recorded calls, so parts that haven't run are missing, and lines show
 what called what, not the order. Drag to pan, use the controls to
-zoom or fit, and +/− to expand or collapse a branch. Select a step in any
-view to open its trace; a box in the graph opens its latest call. Sessions of more than five traces start with only
+zoom or fit, and +/− to expand or collapse a branch. Different root names
+or kinds have separate branches. Select a box to open its latest call or
+use **Calls** to inspect an earlier one. **Back to session** restores the
+tab, expanded turns, collapsed branches and graph viewport.
+Sessions of more than five traces start with only
 the latest three turns expanded.
 Views without content use up to 2,000 steps.
 
@@ -396,12 +399,15 @@ not human-readable names. Resource IDs take precedence; the first grouped
 span associates its trace with the source and ID. Older traces without an ID
 stay in Explorer. Filtering and content capture are independent of grouping.
 
-**Sessions** lists the latest 100 sessions, named after their first trace.
+**Sessions** lists up to 100 sessions, named after their first trace.
+The selected session stays open as newer sessions arrive, even if it falls
+outside the latest 100.
 Open one to see its latest 100 traces in order and read the conversation;
 select a trace to inspect it. Counts cover the whole session. In Explorer,
 **Open session** goes from a trace to its session. The conversation shows
 up to 200 unexpired content-bearing spans from those traces in chronological
-turns. Click a message's span link to see its timing. These authenticated
+turns. A notice marks omitted messages; open the trace to read them.
+Expired messages are removed after 24 hours. Click a message's span link to see its timing. These authenticated
 reads use `/api/v1/sessions`, `/api/v1/sessions/{id}`,
 `/api/v1/sessions/{id}/steps` and `/api/v1/sessions/{id}/history`. The demo uses `POST /api/v1/demo`.
 
