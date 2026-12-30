@@ -548,6 +548,7 @@ cargo build --locked
 cargo build --release --locked
 .venv/bin/python tests/sdk_burst.py
 .venv/bin/python tests/throughput.py
+.venv/bin/python tests/footprint.py
 ```
 
 `sdk_burst.py` measures 20,000 single-span SDK traces against a disposable
@@ -556,6 +557,10 @@ release server, including producer time, queue drain and three analytics reads.
 four concurrent HTTP clients. It sends 200 batches of 500 synthetic spans,
 then checks the stored span and trace counts. It measures a short burst, not
 steady-state performance, live dashboard load, or SDK overhead.
+`footprint.py` measures startup, idle CPU, memory, disk use and API read
+latency at 100,000 and 1,000,000 spans, in about 30 seconds. Run the
+benchmarks one at a time on an otherwise idle machine. The README figures
+come from these three scripts.
 
 ## Visual review
 
@@ -565,3 +570,9 @@ Use a different output directory per iteration. Chrome opens the release UI
 in an isolated browser with synthetic traces and a temporary database. The
 script captures login, empty, desktop, mobile and failure views and checks
 filtering and span selection. It never connects to the live trace store.
+
+To recreate the README images, run `.venv/bin/python tests/captures.py`.
+It runs the example scripts against temporary servers and writes to `assets/`.
+It also needs ffmpeg, the booking extra, and Ollama with `qwen2.5:0.5b`.
+Use `--only parallel gateway` to capture selected scenes. Edit the banner in
+`assets/banner.svg`, then run `--only banner`.
