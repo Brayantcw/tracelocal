@@ -292,7 +292,7 @@ result for the actual demo state. The graph checks availability, stores
 the pending table in an in-memory checkpointer, and only calls the reservation
 tool on an explicit `Confirm`. The two turns share a TraceLocal session UUID.
 
-Open **Sessions → SDK / OTLP → Session history**. Select a span to inspect
+Open **Sessions** and select the newest session to read both turns. Select a span to inspect
 the graph. The callback option `agent_input="message"` records the root
 string input once per turn instead of repeated chat prompts when redacted
 capture is enabled. LangSmith tracing is disabled for this example.
@@ -302,7 +302,7 @@ database and captures screenshots in `target/screenshots/booking/`.
 
 ## LangGraph event debugger
 
-Open **Sessions → Booking agent → LangGraph** on a new booking demo.
+Open **Sessions**, select a trace of a new booking demo, then **Pauses & state**.
 On the first trace, choose **Tasks & interrupts** to see the pause at
 `Await confirmation`. The example calls LangGraph `interrupt()` and waits
 for another input. The scripted demo supplies `Confirm` automatically;
@@ -356,13 +356,24 @@ example. This writes two synthetic traces to the local database. Fixed
 messages are included only with `--allow-redacted`, for 24 hours. It needs no
 provider credentials or external requests.
 
-The left panel selects a trace. The center panel shows the recorded span
-tree, not the agent's static workflow or inferred dependencies. Drag the
-canvas to pan, zoom or fit using the controls, and use +/− on a branch
-to expand or collapse it. Select a node to inspect its duration, token
-counts, retained fields and JSON. **Execution** shows the timing waterfall.
-When internal spans are hidden the graph connects a node to its closest
-visible ancestor; the inspector still shows the actual parent ID.
+The left panel lists the sessions, with the traces of the open one. A
+session has three views. **Conversation** shows each question and its final
+answer; open the line between them for the steps. **Execution** shows the
+steps of every turn on one time scale, without the time between turns.
+**Graph** maps the agent: calls with the same kind, name and caller are
+merged into one box with their count, average time and failures. It is built
+from recorded calls, so parts that haven't run are missing, and lines show
+what called what, not the order. Drag to pan, use the controls to
+zoom or fit, and +/− to expand or collapse a branch. Select a step in any
+view to open its trace; a box in the graph opens its latest call. Sessions of more than five traces start with only
+the latest three turns expanded.
+Views without content use up to 2,000 steps.
+
+A trace has **Conversation**, **Execution** with an inspector for timing,
+token counts and retained fields, and **JSON**. LangGraph traces add **Pauses
+& state**. Traces without a session keep their own **Graph**. When internal
+spans are hidden the graph connects a step to its closest visible ancestor;
+the inspector still shows the actual parent ID.
 
 New CLI launch commands set a random `tracelocal.session` OTLP resource
 attribute for that launch. For Python, pass the same opaque UUID for each
@@ -385,19 +396,21 @@ not human-readable names. Resource IDs take precedence; the first grouped
 span associates its trace with the source and ID. Older traces without an ID
 stay in Explorer. Filtering and content capture are independent of grouping.
 
-**Sessions** lists the latest 100 groups and the latest 100 traces per
-selected group. Counts cover the whole group. **Session history** shows
+**Sessions** lists the latest 100 sessions, named after their first trace.
+Open one to see its latest 100 traces in order and read the conversation;
+select a trace to inspect it. Counts cover the whole session. In Explorer,
+**Open session** goes from a trace to its session. The conversation shows
 up to 200 unexpired content-bearing spans from those traces in chronological
-turns. Click a message's span link to open its graph. These authenticated
-reads use `/api/v1/sessions`, `/api/v1/sessions/{id}` and
-`/api/v1/sessions/{id}/history`. The demo uses `POST /api/v1/demo`.
+turns. Click a message's span link to see its timing. These authenticated
+reads use `/api/v1/sessions`, `/api/v1/sessions/{id}`,
+`/api/v1/sessions/{id}/steps` and `/api/v1/sessions/{id}/history`. The demo uses `POST /api/v1/demo`.
 
 ## Inspecting conversations
 
 Metadata-only is the default. To try the inspector offline, run
 `.venv/bin/python examples/conversation.py` with `TRACELOCAL_CAPTURE_KEY`
 exported and `--allow-redacted` enabled on the server.
-Open **research → Conversation**. Expand tool arguments and results, or
+Open **research → Conversation**. Open the steps to see tool arguments and results, or
 click a span link to inspect timing. **Execution** hides routine internal
 spans unless expanded; **JSON** shows retained data, never the raw OTLP request.
 

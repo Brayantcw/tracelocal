@@ -54,7 +54,7 @@ cargo build --release --locked
 ./TraceLocal.command
 ```
 
-The launcher opens a signed-in browser tab. Choose **Sessions → Create demo session** to write two synthetic calculator traces, select a turn, then open **Execution** to see how long each operation took. No Python setup is needed.
+The launcher opens a signed-in browser tab. Choose **Sessions → Create demo session** to write two synthetic calculator traces, select one, then open **Execution** to see how long each operation took. No Python setup is needed.
 
 Keep the terminal open. Press Ctrl+C to stop the server. To reopen a closed tab, double-click `TraceLocal.command` in Finder. To run the binary directly, see [manual launch](GUIDE.md#run-the-demo-without-the-launcher).
 
@@ -79,7 +79,7 @@ By default the server generates new keys on restart. If exports stop working, co
 | [`parallel.py`](examples/parallel.py) | [Tools that overlap](#see-what-ran-in-parallel) | |
 | [`recovery.py`](examples/recovery.py) | [A failure and its retry](#find-out-why-a-run-failed) | |
 | [`conversation.py`](examples/conversation.py) | [Redacted messages](#read-the-conversation-if-you-choose-to) | Redacted capture turned on |
-| [`booking.py`](examples/booking.py) | [A LangGraph agent](#debug-a-langgraph-agent) and [two versions of it](#compare-two-versions) | [Ollama and Qwen](GUIDE.md#local-langgraph-booking-agent) |
+| [`booking.py`](examples/booking.py) | [A session](#follow-a-whole-conversation), [where it paused](#see-where-an-agent-paused) and [two versions of it](#compare-two-versions) | [Ollama and Qwen](GUIDE.md#local-langgraph-booking-agent) |
 | [`gateway.py`](examples/gateway.py) | [Tracing without the SDK](#trace-local-models-without-an-sdk) | Ollama or LM Studio |
 
 The first four simulate their tools and models. The booking agent and the gateway call a real local model. Every image below comes from the real dashboard.
@@ -100,19 +100,35 @@ Open **research → Execution**. The two `lookup` calls overlap, and `summarize`
 .venv/bin/python examples/recovery.py
 ```
 
-In **Sessions**, select the failed turn and **Pin as baseline**, then select the retry and **Compare with baseline**. The lookup failed the first time, so `summarize` was never called.
+In **Sessions**, select the failed trace and **Pin as baseline**, then select the retry and **Compare with baseline**. The lookup failed the first time, so `summarize` was never called.
 
 <p align="center"><img src="assets/recovery.png" alt="A failed run next to its retry. Only the retry called summarize" width="820"></p>
 
-### Debug a LangGraph agent
+### Follow a whole conversation
 
-This agent runs on a real `qwen2.5:0.5b` model in Ollama and books a table from a fictional inventory. After the [setup](GUIDE.md#local-langgraph-booking-agent), stop TraceLocal and run:
+Each message to an agent is one trace, and a session keeps them together. Pass the same `session_id` to the client for every turn, then open the session in **Sessions**. In **Explorer**, **Open session** takes you there from any trace.
+
+**Conversation** shows each question with its answer, and folds the steps in between into one line. Long messages are shortened, and a long session opens with only its latest turns expanded.
+
+<p align="center"><img src="assets/session.png" alt="A session of the booking agent, with its two traces on the left and the conversation on the right" width="820"></p>
+
+The messages are shown because [redacted capture](#read-the-conversation-if-you-choose-to) was on. Without it, the session opens on **Execution**, which shows every step of every turn on one time scale:
+
+<p align="center"><img src="assets/session-execution.png" alt="Every step of both booking turns as a timeline" width="820"></p>
+
+**Graph** maps the agent itself. Each step, tool and model appears once, with how often it ran and how long it took on average.
+
+<p align="center"><img src="assets/session-graph.png" alt="A map of the booking agent: its four steps, and the tools and models they call" width="820"></p>
+
+### See where an agent paused
+
+This LangGraph agent runs on a real `qwen2.5:0.5b` model in Ollama and books a table from a fictional inventory. After the [setup](GUIDE.md#local-langgraph-booking-agent), stop TraceLocal and run:
 
 ```sh
 ./TraceLocal.command --booking-demo
 ```
 
-Open the first trace in **Sessions**, then **LangGraph → Tasks & interrupts**. The graph finds a table, writes a reply, and pauses until someone confirms.
+Open the first trace in **Sessions**, then **Pauses & state**. This tab appears only for LangGraph agents that use the [event adapter](GUIDE.md#langgraph-event-debugger). The agent finds a table, writes a reply, and pauses until someone confirms.
 
 <p align="center"><img src="assets/booking.png" alt="LangGraph tasks in time order, ending with an interrupt while the agent awaits confirmation" width="820"></p>
 
@@ -160,7 +176,7 @@ Messages and tool payloads are off by default. To see them, start TraceLocal wit
 .venv/bin/python examples/conversation.py
 ```
 
-Open **research → Conversation**. The example sends an email address and an API key, and both are hidden before they are stored. Redaction is best effort, so don't turn it on for data you can't keep.
+Open **research → Conversation**, then the folded `lookup` step. The example sends an email address and an API key, and both are hidden before they are stored. Redaction is best effort, so don't turn it on for data you can't keep.
 
 <p align="center"><img src="assets/conversation.png" alt="A conversation in which the email address and the API key are replaced by [redacted]" width="820"></p>
 

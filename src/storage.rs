@@ -467,6 +467,7 @@ pub async fn gateway(
 #[derive(FromRow, Serialize)]
 pub struct Session {
     session_id: String,
+    name: String,
     source: String,
     start: i64,
     end: i64,
@@ -477,10 +478,15 @@ pub struct Session {
 
 pub async fn sessions(State(db): State<SqlitePool>) -> Result<Json<Vec<Session>>, StatusCode> {
     sqlx::query_as(
-        "SELECT session_id, source, min(start) AS start, max(end) AS end,
-        count(*) AS count, sum(tokens) AS tokens, sum(failed) AS failures
-        FROM session_traces JOIN traces USING(trace_id)
-        GROUP BY session_id, source ORDER BY end DESC, session_id LIMIT 100",
+        // A session is named after its first trace.
+        "SELECT latest.*, (SELECT name FROM session_traces m JOIN traces USING(trace_id)
+            WHERE m.session_id=latest.session_id AND m.source=latest.source
+            ORDER BY traces.start, trace_id LIMIT 1) AS name
+        FROM (SELECT session_id, source, min(start) AS start, max(end) AS end,
+            count(*) AS count, sum(tokens) AS tokens, sum(failed) AS failures
+            FROM session_traces JOIN traces USING(trace_id)
+            GROUP BY session_id, source ORDER BY end DESC, session_id LIMIT 100) latest
+        ORDER BY latest.end DESC, latest.session_id",
     )
     .fetch_all(&db)
     .await
@@ -497,6 +503,26 @@ pub async fn history(
         (SELECT trace_id FROM session_traces JOIN traces USING(trace_id)
          WHERE session_id=? ORDER BY start DESC, trace_id LIMIT 100) USING(trace_id)
         WHERE expires>unixepoch() ORDER BY spans.start DESC, spans.id LIMIT 200",
+    )
+    .bind(id)
+    .fetch_all(&db)
+    .await
+    .map(Json)
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+/// Timing and metadata of a session's steps, without content or LangGraph events.
+pub async fn steps(
+    State(db): State<SqlitePool>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<Span>>, StatusCode> {
+    sqlx::query_as(
+        "SELECT trace_id,id,parent,name,kind,start,end,failed,input,output,source,session_id,graph,gateway,model,usage_mask,
+        NULL AS content, NULL AS expires
+        FROM spans WHERE graph IS NULL AND trace_id IN
+        (SELECT trace_id FROM session_traces JOIN traces USING(trace_id)
+         WHERE session_id=? ORDER BY traces.start DESC, trace_id LIMIT 100)
+        ORDER BY start DESC, id LIMIT 2000",
     )
     .bind(id)
     .fetch_all(&db)

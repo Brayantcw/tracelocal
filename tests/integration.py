@@ -353,8 +353,15 @@ class Integration(unittest.TestCase):
         self.assertEqual(len(turns), 2)
         self.assertEqual(sum(t["tokens"] for t in turns), 20)
         self.assertGreater(turns[0]["start"], turns[1]["start"])
+        group, = [g for g in groups if g["source"] == "other"]
+        self.assertEqual(group["name"], turns[-1]["name"])
         history = json.loads(self.request(session + "/history")[1])
         self.assertEqual([json.loads(s["content"])[0]["body"] for s in history], ["Turn 1", "Turn 0"])
+        self.assertEqual(self.request(session + "/steps", key="")[0], 401)
+        steps = json.loads(self.request(session + "/steps")[1])
+        self.assertEqual({s["trace_id"] for s in steps}, {t["trace_id"] for t in turns})
+        self.assertEqual(sorted(s["kind"] for s in steps), ["agent", "agent", "llm", "llm"])
+        self.assertFalse(any("content" in s for s in steps))
         db = sqlite3.connect(self.directory / "db")
         with db:
             db.execute("UPDATE spans SET expires=0 WHERE expires IS NOT NULL")

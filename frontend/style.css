@@ -32,8 +32,13 @@
 .entry { border-left: 3px solid #6992cc; display: flow-root }
 .entry.assistant { background: #eaf9f5; border-color: #139987 }
 .entry.arguments, .entry.result { background: #f6f4fb; border-color: #977acf }
-.entry button { float: right; background: transparent; padding: 2px; border: 0; color: #41607a; font: 12px monospace; max-width: 60% }
+.entry .link { float: right; background: transparent; padding: 2px; border: 0; color: #41607a; font: 12px monospace; max-width: 60% }
 .entry button:hover { text-decoration: underline }
+.entry .more { background: transparent; border: 0; padding: 6px 0 0; color: #116c65; font-size: 13px; font-weight: 600 }
+.entry .clamped { max-height: 9em; overflow: hidden; mask-image: linear-gradient(#000 60%, transparent) }
+.entry:is(.arguments, .result) div { font: 13px/1.5 monospace }
+.steps { margin: 12px 0; padding: 0 0 0 14px; border-left: 2px solid #d5dfea }
+.steps > summary { color: #526980; font-size: 13px; overflow-wrap: anywhere }
 .entry div, .entry pre, .json { white-space: pre-wrap; clear: both; margin: 10px 0 0; overflow-wrap: anywhere; line-height: 1.5 }
 .entry pre, .json { font-size: 13px; max-height: 50vh; overflow: auto }
 .json { background: #11233b; color: #e3f6ff; padding: 14px; border-radius: 8px }
@@ -169,19 +174,24 @@ code { text-align: right }
 .changes div { border-top: 1px solid #dce4ed }
 .changes code { color: #116c65 }
 .turn { border-top: 1px solid #dce4ed; padding: 12px 0 }
-.turn h3 { margin: 0 }
+.turn > summary { display: flex; gap: 14px; align-items: baseline; color: #17263c }
+.turn > summary::before { content: "▸"; color: #116c65 }
+.turn[open] > summary::before { content: "▾" }
+.turn > summary strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.turn > summary > span { font: 13px monospace; color: #466180; white-space: nowrap }
+.turn-info, .thread-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap }
+.turn-info small { margin: 6px 0 }
+.turn-info button, .thread-bar > button { width: auto; margin: 0; padding: 7px 11px; font-size: 13px; font-weight: 600; color: #116c65 }
+.turns { border-left: 2px solid #b9dcd5; margin: 4px 0 14px 10px; padding-left: 10px }
+.turns button { padding: 9px 11px; margin-top: 6px; font-size: 14px }
 .workspace .inspector { margin: 0; background: white; max-height: 75vh }
 .inspector dl { grid-template-columns: 1fr 1fr; gap: 18px 10px }
 .inspector code { font-size: 12px }
 .inspector pre:not(.json) { white-space: pre-wrap; font: 14px/1.5 system-ui; background: #f4f7fa; padding: 10px; border-radius: 8px }
-.session-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 20px; padding: 14px 16px; background: white; border: 1px solid #dce4ed; border-radius: 12px; margin-top: 14px }
-.session-bar select, .session-bar button { margin: 0; width: auto; max-width: 100% }
-.session-bar button { margin-left: auto; color: #116c65; font-weight: 600 }
 .graph { height: clamp(380px, 50vh, 680px); background: #f6f9fc; border: 1px solid #dce4ed; border-radius: 12px; overflow: hidden; margin-top: 10px }
 .graph .step { --accent: #4a6aa2; border: 1px solid #bed0dd; border-top: 4px solid var(--accent); padding: 10px 13px; border-radius: 10px; text-align: left; color: #17263c; font: 15px system-ui; cursor: pointer }
 .graph .step.agent { --accent: #087d71 }
 .graph .step.tool { --accent: #8055bd }
-.graph .step.failed { --accent: #be3646 }
 .graph .step.current { outline: 2px solid var(--accent); box-shadow: 0 5px 12px #102b4a22 }
 .graph .step strong { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .graph .step small { margin: 3px 0; font-size: 12px }
@@ -196,8 +206,6 @@ code { text-align: right }
 @media (max-width: 850px) {
   .workspace { grid-template-columns: minmax(0, 1fr); width: 94% }
   .workspace .inspector, .workspace .history { grid-column: 1 }
-  .session-bar { gap: 10px }
-  .session-bar button { margin: 0 }
 }
 @media (max-width: 640px) {
   .comparison :is(table,tbody,tr) { display: block; white-space: normal }

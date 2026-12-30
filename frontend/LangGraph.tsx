@@ -31,6 +31,7 @@ export function Timeline({ events, visible, filter, setFilter, start, selected, 
   const checkpoints = events.filter(s => s.graph.event === "checkpoint");
   const chunks = events.reduce((n,s) => n + (s.graph.chunks ?? 0), 0);
   return <>
+    <p>When the agent paused for a person, resumed, and which fields of its state changed. Reported by LangGraph.</p>
     <div className="event-summary">
       <strong>{checkpoints.length} checkpoints · {chunks} chunks</strong>
       <select aria-label="Event filter" value={filter} onChange={e => setFilter(e.target.value)}>
@@ -61,7 +62,7 @@ export function EventInspector({ events, selected }: { events: EventSpan[]; sele
   const before = previous?.fields ?? {};
   const fields = new Set([...Object.keys(g.fields), ...(["state", "checkpoint"].includes(g.event) ? Object.keys(before) : [])]);
   return <aside className="inspector">
-    <small>LANGGRAPH EVENT · {g.sequence}</small>
+    <small>AGENT EVENT · {g.sequence}</small>
     <strong>{title(g)}</strong>
     <p>{g.depth ? `Subgraph ${g.scope} · depth ${g.depth}` : "Root graph"}{name !== "operation" && ` · ${name}`}</p>
     {g.chunks !== null && <p>{g.chunks} message chunks</p>}
