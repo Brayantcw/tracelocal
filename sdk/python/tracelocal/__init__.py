@@ -64,8 +64,10 @@ class Client:
         if capture not in ("metadata", "redacted"):
             raise ValueError("capture must be metadata or redacted")
         self.capture = capture
-        self._names = frozenset(names)
-        self._models = frozenset(models)
+        # "*" sends every name. The collector decides whether to keep it.
+        self._any_name, self._any_model = names == "*", models == "*"
+        self._names = frozenset(() if self._any_name else names)
+        self._models = frozenset(() if self._any_model else models)
         self._port = port
         variable = "TRACELOCAL_CAPTURE_KEY" if capture == "redacted" else "TRACELOCAL_KEY"
         self._key = os.environ.get(variable, "")
@@ -96,7 +98,7 @@ class Client:
 
     def _start(self, name, kind, parent):
         span = Span(
-            name=name if name in self._names else "operation",
+            name=str(name) if name and (self._any_name or name in self._names) else "operation",
             trace_id=parent.trace_id if parent else secrets.token_bytes(16),
             parent_span_id=parent.span_id if parent else b"",
             span_id=secrets.token_bytes(8),
@@ -125,11 +127,17 @@ class Client:
         if value and len(value.encode("utf-8", errors="replace")) <= 16384 and span.ByteSize() < 16384:
             span.attributes.add(key="tracelocal." + role).value.string_value = value.encode("utf-8", "replace").decode()
 
-    def _finish(self, span, failed=False, usage=None):
+    def _finish(self, span, failed=False, usage=None, error=None):
         span.end_time_unix_nano = max(time.time_ns(), span.start_time_unix_nano)
         span.status.code = 2 if failed else 1
+        if failed and error is not None:
+            # The message can quote user data, so it needs redacted capture. The type does not.
+            reason = type(error).__name__
+            if self.capture == "redacted" and str(error):
+                reason = f"{reason}: {_scrub(str(error))}"
+            span.status.message = reason[:300]
         model = (usage or {}).get("model")
-        if isinstance(model, str) and model in self._models:
+        if isinstance(model, str) and (self._any_model or model in self._models):
             span.attributes.add(key="gen_ai.request.model").value.string_value = model
         if self.capture == "redacted":
             for role in ("user", "assistant", "arguments", "result"):
@@ -155,13 +163,17 @@ class Client:
         span = self._start(name, kind, self._current.get())
         token = self._current.set(span)
         usage = {}
+        error = None
         failed = True
         try:
             yield usage
             failed = False
+        except BaseException as e:
+            error = e
+            raise
         finally:
             self._current.reset(token)
-            self._finish(span, failed, usage)
+            self._finish(span, failed, usage, error)
 
     def trace(self, name, kind="CHAIN"):
         def decorate(fn):

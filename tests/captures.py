@@ -54,8 +54,20 @@ class Scene:
     def tab(self, name):
         self.page.get_by_text(name, exact=True).first.click()
 
-    def trace(self, index):
-        self.page.locator(".turns button").nth(index).click()
+    def run(self, index=0):
+        self.page.locator(".run").nth(index).click()
+
+    def turn(self, index):
+        """Open one turn of the selected session. Turns are listed oldest first."""
+        whole = self.page.get_by_text("Whole session", exact=True)
+        if whole.is_visible():
+            whole.click()
+        self.view("Conversation")
+        self.page.get_by_text("Open turn", exact=True).nth(index).click()
+        self.page.locator(".detail .heading").wait_for()
+
+    def view(self, name):
+        self.page.locator(".detail .tabs").get_by_text(name, exact=True).click()
 
 
 @contextmanager
@@ -68,7 +80,7 @@ def scene(width=1280, height=800, scale=2, capture=False, gateway=False):
         server = subprocess.Popen(
             ["target/release/tracelocal", "--db", f"{tmp}/captures.sqlite", "--http-port", "0", "--grpc-port", "0",
              "--allow-names", NAMES, "--allow-fields", "message,pending,result,reply",
-             "--allow-models", f"{MODEL},demo-large,demo-small", *options],
+             "--allow-models", f"{MODEL},demo-large,demo-small", "--observe-names", *options],
             env={**os.environ, **keys}, stdout=subprocess.PIPE, text=True)
         try:
             url = server.stdout.readline().split()[1]
@@ -76,9 +88,9 @@ def scene(width=1280, height=800, scale=2, capture=False, gateway=False):
             page = browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=scale)
             page.set_default_timeout(8000)
             page.goto(url)
-            page.get_by_label("Local key").fill(keys["TRACELOCAL_ADMIN_KEY"])
+            page.get_by_label("Dashboard key").fill(keys["TRACELOCAL_ADMIN_KEY"])
             page.get_by_text("Connect", exact=True).click()
-            page.get_by_text("Waiting for traces").wait_for()
+            page.get_by_text("Waiting for your first run", exact=False).wait_for()
             yield Scene(page, int(url.split(":")[-1]), keys)
             browser.close()
         finally:
@@ -90,7 +102,7 @@ def scene(width=1280, height=800, scale=2, capture=False, gateway=False):
 def parallel(output):
     with scene(height=890) as s:
         s.example("parallel")
-        s.tab("Execution")
+        s.view("Timeline")
         s.page.locator(".row").nth(3).wait_for()
         assert s.page.locator(".row").filter(has_text="lookup").count() == 2
         s.page.screenshot(path=output / "parallel.png")
@@ -99,12 +111,11 @@ def parallel(output):
 def recovery(output):
     with scene(height=980) as s:
         s.example("recovery")
-        s.tab("Sessions")
-        s.page.get_by_text("2 traces", exact=True).wait_for()
-        s.trace(0)
-        s.tab("Pin as baseline")
-        s.trace(1)
-        s.page.get_by_text("Compare with baseline").click()
+        s.page.get_by_text("2 turns", exact=False).first.wait_for()
+        s.turn(0)
+        s.tab("Compare…")
+        s.turn(1)
+        s.page.get_by_role("button", name="Compare with").click()
         s.page.get_by_text("Not called", exact=True).wait_for()
         s.page.screenshot(path=output / "recovery.png")
 
@@ -112,7 +123,7 @@ def recovery(output):
 def conversation(output):
     with scene(height=1060, capture=True) as s:
         s.example("conversation")
-        s.tab("Conversation")
+        s.view("Conversation")
         s.page.locator(".steps > summary").click()
         s.page.locator(".entry").nth(3).wait_for()
         text = s.page.locator("article").inner_text()
@@ -123,20 +134,18 @@ def conversation(output):
 def booking(output):
     with scene(height=890, capture=True) as s:
         s.booking("--redacted")
-        s.tab("Sessions")
-        s.page.get_by_text("2 traces", exact=True).wait_for()
         s.page.locator(".entry.assistant").nth(1).wait_for()
         s.page.set_viewport_size({"width": 1280, "height": 960})
         s.page.screenshot(path=output / "session.png")
-        s.page.locator(".thread-bar").get_by_text("Execution", exact=True).click()
+        s.view("Timeline")
         s.page.locator(".row").nth(5).wait_for()
         s.page.screenshot(path=output / "session-execution.png")
-        s.page.locator(".thread-bar").get_by_text("Graph", exact=True).click()
+        s.view("Graph")
         s.page.locator(".step").filter(has_text="Reserve table").wait_for()
         s.page.wait_for_timeout(400)
         s.page.screenshot(path=output / "session-graph.png")
-        s.trace(0)
-        s.tab("Pauses & state")
+        s.turn(0)
+        s.view("Pauses & state")
         s.page.get_by_label("Event filter").select_option("tasks")
         s.page.locator(".event.paused").click()
         s.page.get_by_text("Execution paused", exact=False).wait_for()
@@ -149,12 +158,16 @@ def versions(output):
         s.booking("--version", "v1")
         s.booking("--version", "v1")
         s.booking("--version", "v2")
-        s.page.get_by_label("version", exact=True).select_option("v1")
-        s.page.locator("aside button").filter(has_text="booking · local · v1").nth(1).click()
-        s.tab("Pin as baseline")
-        s.page.get_by_label("version", exact=True).select_option("v2")
-        s.page.locator("aside button").filter(has_text="booking · local · v2").nth(1).click()
-        s.page.get_by_text("Compare with baseline").click()
+        s.page.get_by_label("Project").select_option("booking · local · v1")
+        s.page.locator(".run").nth(2).wait_for(state="detached")
+        s.run(0)
+        s.turn(0)
+        s.tab("Compare…")
+        s.page.get_by_label("Project").select_option("booking · local · v2")
+        s.page.locator(".run").nth(1).wait_for(state="detached")
+        s.run(0)
+        s.turn(0)
+        s.page.get_by_role("button", name="Compare with").click()
         s.page.get_by_text("Not called", exact=True).wait_for()
         assert "-50.0%" in s.page.locator(".compare-row").filter(has_text="Model calls").inner_text()
         s.page.screenshot(path=output / "versions.png")
@@ -162,7 +175,8 @@ def versions(output):
 
 def gateway(output):
     with scene(height=920, gateway=True) as s:
-        s.tab("Gateway")
+        s.tab("Connect")
+        s.tab("Local models")
         port = s.page.get_by_text("Listening on 127.0.0.1:", exact=False).inner_text().split(":")[-1]
         for _ in range(5):
             subprocess.run([sys.executable, "examples/gateway.py", "--port", port],
@@ -193,8 +207,11 @@ def day_of_traffic():
                            ("output_tokens", chance.randrange(80, 700))):
             model.attributes.add(key="gen_ai.usage." + key).value.int_value = value
         model.attributes.add(key="gen_ai.request.model").value.string_value = "demo-large" if large else "demo-small"
+        tool = spans.add(name="execute_tool search_tickets", trace_id=trace, span_id=b"t" * 8, parent_span_id=b"r" * 8,
+                         start_time_unix_nano=start, end_time_unix_nano=start + length // 20)
         if chance.random() < (.3 if bad else .02):
-            model.status.code = 2
+            tool.status.code = 2
+            tool.status.message = "TimeoutError: no answer after 10 s" if bad else "HTTPError: 429 Too Many Requests"
     return request
 
 
@@ -213,7 +230,7 @@ def analytics(output):
             assert conn.getresponse().status == 200
             conn.close()
         s.tab("Analytics")
-        s.page.get_by_text(f"Explore {len(spans) // 2} traces").wait_for()
+        s.page.get_by_text(f"Show {len(spans) // 3} runs").wait_for()
         s.page.screenshot(path=output / "analytics.png")
 
 
@@ -244,16 +261,18 @@ def demo(output):
         page.wait_for_timeout(500)
         hold(3)
         s.example("recovery")
-        click(page.get_by_text("Sessions", exact=True), page.get_by_text("2 traces", exact=True))
+        click(page.locator(".run").filter(has_text="2 turns"), page.locator(".turn"))
         hold(2)
-        click(page.locator(".thread-bar").get_by_text("Graph", exact=True), page.locator(".step"))
+        click(page.locator(".detail .tabs").get_by_text("Graph", exact=True), page.locator(".step"))
         hold(2)
-        click(page.locator(".turns button").nth(0), page.locator(".row .error"))
+        click(page.locator(".detail .tabs").get_by_text("Timeline", exact=True), page.locator(".row .error"))
+        click(page.get_by_text("Open turn", exact=True).nth(0), page.locator(".notice"))
         hold(2)
-        click(page.get_by_text("Pin as baseline"), page.get_by_text("Clear baseline"))
-        click(page.locator(".turns button").nth(1), page.locator(".row").nth(2))
+        click(page.get_by_text("Compare…", exact=True), page.get_by_text("Cancel compare"))
+        click(page.get_by_text("Whole session", exact=True), page.locator(".turn"))
+        click(page.get_by_text("Open turn", exact=True).nth(1), page.locator(".row").nth(2))
         hold(1.2)
-        click(page.get_by_text("Compare with baseline"), page.get_by_text("Not called", exact=True))
+        click(page.get_by_role("button", name="Compare with"), page.get_by_text("Not called", exact=True))
         page.evaluate("document.getElementById('capture-cursor').remove()")
         hold(3.5)
 

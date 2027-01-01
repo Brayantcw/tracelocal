@@ -96,6 +96,19 @@ impl Access {
         })
     }
 
+    /// Turning messages on needs a capture key. Turning them off keeps it, so exporters still send metadata.
+    pub fn set_capture(&mut self, enabled: bool) {
+        self.capture = enabled;
+        if enabled {
+            self.keys.entry("capture".into()).or_insert_with(|| {
+                std::env::var("TRACELOCAL_CAPTURE_KEY")
+                    .ok()
+                    .filter(|k| k.len() >= 32 && k.bytes().all(|b| b.is_ascii_alphanumeric()))
+                    .unwrap_or_else(random)
+            });
+        }
+    }
+
     pub fn allows(&self, scope: &str, key: &str) -> bool {
         self.keys.get(scope).is_some_and(|k| k == key)
     }

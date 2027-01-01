@@ -12,13 +12,20 @@ from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
 def run(agent, *messages):
     """Send each message to the agent as one turn of the same session."""
-    key = os.environ.get("TRACELOCAL_KEY")
+    capture = os.environ.get("TRACELOCAL_CAPTURE_KEY")
+    key = capture or os.environ.get("TRACELOCAL_KEY")
     if not key:
-        raise SystemExit("Set TRACELOCAL_KEY to the key from Integrations > Copy ingestion key")
+        raise SystemExit("Set TRACELOCAL_KEY, or TRACELOCAL_CAPTURE_KEY to include messages (see README.md)")
+    headers = {"x-tracelocal-key": key}
+    if capture:
+        # ADK leaves messages out of its spans unless both settings are present.
+        headers["x-tracelocal-capture"] = "redacted"
+        os.environ.setdefault("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_latest_experimental")
+        os.environ.setdefault("OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT", "SPAN_ONLY")
     port = os.environ.get("TRACELOCAL_PORT", "4318")
     provider = TracerProvider()
     provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(
-        endpoint=f"http://127.0.0.1:{port}/v1/traces", headers={"x-tracelocal-key": key})))
+        endpoint=f"http://127.0.0.1:{port}/v1/traces", headers=headers)))
     trace.set_tracer_provider(provider)
     try:
         asyncio.run(_chat(agent, messages))

@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from urllib.parse import quote
 
 import grpc
 from cli_samples import analytics_samples, samples
@@ -46,7 +47,9 @@ class Integration(unittest.TestCase):
             self.grpc = b.getsockname()[1]
         os.environ["TRACELOCAL_KEY"] = self.key
         os.environ["TRACELOCAL_CAPTURE_KEY"] = self.capture_key
-        options = [] if self._testMethodName == "test_locked_server" else ["--allow-redacted"]
+        options = [] if self._testMethodName in ("test_locked_server", "test_messages_switch") else ["--allow-redacted"]
+        if self._testMethodName == "test_observed_names":
+            options.append("--observe-names")
         server = subprocess.Popen([
             "target/debug/tracelocal", "--db", str(self.directory / "db"),
             "--http-port", str(self.http), "--grpc-port", str(self.grpc),
@@ -97,6 +100,97 @@ class Integration(unittest.TestCase):
         self.assertEqual(self.request("/api/v1/demo",b"",token)[0],200)
         for trace in self.read():
             self.assertTrue(all("content" not in s for s in self.read("/"+trace["trace_id"])))
+
+    def test_messages_switch(self):
+        token = self.request("/api/v1/login", b"", self.admin)[1].decode()
+
+        def switch(on):
+            conn = http.client.HTTPConnection("127.0.0.1", self.http, timeout=3)
+            conn.request("POST", "/api/v1/messages", json.dumps({"enabled": on}),
+                         {"x-tracelocal-key": token, "content-type": "application/json"})
+            self.assertEqual(conn.getresponse().status, 204)
+            conn.close()
+            self.assertEqual(json.loads(self.request("/api/v1/access")[1])["capture"], on)
+
+        def ask(question):
+            with Client(port=self.http, names=["agent"], capture="redacted") as client:
+                with client.span("agent", "AGENT") as agent:
+                    agent.update(user=question)
+            self.assertFalse(client.dropped)
+            return json.loads(self.request("/api/v1/runs")[1])[0]["question"]
+
+        for key in (self.key, self.read_key):  # only a signed-in dashboard may change it
+            self.assertEqual(self.request("/api/v1/messages", b"{}", key)[0], 401)
+            self.assertEqual(self.request("/api/v1/messages", key=key, method="DELETE")[0], 401)
+        switch(True)
+        self.assertEqual(ask("first"), "first")
+        switch(False)  # agents that still send messages keep working, but nothing is saved
+        self.assertIsNone(ask("second"))
+        db = sqlite3.connect(self.directory / "db")
+        self.addCleanup(db.close)
+        self.assertEqual(db.execute("SELECT count(*) FROM spans WHERE content IS NOT NULL").fetchone()[0], 1)
+        self.assertEqual(db.execute("SELECT value FROM settings WHERE name='capture'").fetchone()[0], "off")
+        self.assertEqual(self.request("/api/v1/messages", key=token, method="DELETE")[0], 204)
+        self.assertEqual(db.execute("SELECT count(*) FROM spans WHERE content IS NOT NULL").fetchone()[0], 0)
+        self.assertEqual(len(json.loads(self.request("/api/v1/runs")[1])), 2)
+
+    def test_observed_names(self):
+        """Names, models and failure reasons as Google ADK reports them, without approving each one."""
+        req = ExportTraceServiceRequest()
+        spans = req.resource_spans.add().scope_spans.add().spans
+        sid, now = secrets.token_hex(16), time.time_ns()
+
+        def add(number, parent, name, **attrs):
+            span = spans.add(name=name, trace_id=b"t" * 16, span_id=bytes([number]) * 8,
+                             parent_span_id=bytes([parent]) * 8 if parent else b"",
+                             start_time_unix_nano=now + number * 1000, end_time_unix_nano=now + 10**6)
+            for key, value in {"gen_ai.conversation.id": sid, **attrs}.items():
+                field = "int_value" if isinstance(value, int) else "string_value"
+                setattr(span.attributes.add(key=key.replace("__", ".")).value, field, value)
+            return span
+
+        add(1, 0, "invoke_workflow planner", gen_ai__operation__name="invoke_workflow")
+        add(2, 1, "invoke_agent planner", gen_ai__operation__name="invoke_agent")
+        question = json.dumps([{"role": "system", "parts": [{"type": "text", "content": "rules"}]},
+                               {"role": "user", "parts": [{"type": "text", "content": "Mail bob@example.com"}]}])
+        answer = json.dumps([{"role": "assistant", "parts": [{"type": "text", "content": "Done"}]}])
+        add(3, 2, "generate_content my-model", **{
+            "gen_ai.operation.name": "generate_content", "gen_ai.request.model": "my-model",
+            "gen_ai.input.messages": question, "gen_ai.output.messages": answer,
+            "gen_ai.usage.input_tokens": 7, "gen_ai.usage.output_tokens": 2})
+        tool = add(4, 2, "execute_tool send_mail", gen_ai__operation__name="execute_tool")
+        tool.status.code = 2
+        tool.status.message = "SMTPError: password=" + MARKER
+        add(5, 2, "execute_tool (merged)", gen_ai__operation__name="execute_tool")
+        self.assertEqual(self.request("/v1/traces", req.SerializeToString(), capture="redacted")[0], 200)
+        run, = json.loads(self.request("/api/v1/runs")[1])
+        self.assertEqual((run["name"], run["question"]), ("planner", "Mail [redacted]"))
+        self.assertEqual((run["models"], run["tools"], run["tokens"], run["failures"]), (1, 1, 9, 1))
+        self.assertFalse(run["failed"])  # the agent carried on after the tool failed
+        self.assertEqual(run["failed_step"], "send_mail")
+        self.assertTrue(run["error"].startswith("SMTPError"))
+        self.assertNotIn(MARKER, run["error"])
+        steps = self.read("/" + run["trace_id"])
+        self.assertEqual([s["name"] for s in steps[:4]], ["planner", "planner", "Model call", "send_mail"])
+        self.assertEqual([m["body"] for m in json.loads(steps[2]["content"])], ["Mail [redacted]", "Done"])
+        report = json.loads(self.request("/api/v1/analytics")[1])
+        self.assertEqual((report["summary"]["failures"], report["summary"]["stopped"]), (1, 0))
+        self.assertIsNone(report["previous"])
+        cause, = report["causes"]
+        self.assertEqual((cause["step"], cause["runs"], cause["stopped"]), ("send_mail", 1, 0))
+        agent, = report["agents"]
+        self.assertEqual((agent["key"], agent["models"], agent["tools"]), ("planner", 1, 1))
+        self.assertEqual([o["label"] for o in report["operations"] if o["kind"] == "agent"], ["planner"])
+        self.assertEqual(report["outliers"]["tokens"][0]["tokens"], 9)
+        window = f"/api/v1/analytics/traces?start={report['start']}&end={report['end']}"
+        for query, found in (("&step=send_mail&failed=true", 1), ("&step=my-model", 1), ("&step=my-model&failed=true", 0),
+                             ("&step=send_mail&failed=true&reason=", 0), ("&step=send_mail&failed=true&reason=Other", 0),
+                             ("&step=send_mail&failed=true&reason=" + quote(cause["error"]), 1),
+                             ("&agent=planner", 1), ("&agent=other", 0)):
+            self.assertEqual(len(json.loads(self.request(window + query)[1])["traces"]), found, query)
+        self.assertIsNone(json.loads(self.request("/api/v1/analytics?agent=other")[1])["summary"])
+        for query, found in (("send_mail", 1), ("my-model", 1), ("SMTP", 1), ("100%25", 0)):
+            self.assertEqual(len(json.loads(self.request("/api/v1/runs?q=" + query)[1])), found)
 
     def test_scopes_and_rotation(self):
         for key in (self.key,self.capture_key):

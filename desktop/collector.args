@@ -4,3 +4,4 @@ research,lookup,summarize,Booking agent,Booking agent: search,Booking agent: con
 message,pending,result,reply,messages,topic,subjects,jokes,approved
 --allow-models
 qwen2.5:0.5b,text-embedding-nomic-embed-text-v1.5,ollama_chat/qwen2.5:0.5b
+--observe-names

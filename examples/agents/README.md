@@ -12,13 +12,15 @@ uv pip install -e './sdk/python[langgraph]' -r examples/agents/requirements.txt
 ollama pull qwen2.5:0.5b   # 397 MB, for adk_tools.py and langgraph_react.py
 ```
 
-[Start TraceLocal](../../README.md#quickstart). In the dashboard, choose **Integrations → Copy ingestion key**, then paste it at the hidden prompt:
+[Start TraceLocal](../../README.md#quickstart). In the dashboard, choose **Connect → Coding assistants → Copy ingestion key**, then paste it at the hidden prompt:
 
 ```sh
 export TRACELOCAL_KEY="$(.venv/bin/python -c 'from getpass import getpass; print(getpass("Ingestion key: "))')"
 ```
 
-The key changes each time TraceLocal restarts, so repeat this step if an export returns `401`. If you built the desktop app before these examples were added, rebuild it so that it recognizes their names.
+The key changes each time TraceLocal restarts, so repeat this step if an export returns `401`.
+
+To read the messages too, choose **Connect → LangGraph** in the dashboard and check **Include messages**. Then choose **Copy terminal setup with key** and paste it in the terminal. It sets `TRACELOCAL_CAPTURE_KEY`, which all of these examples except `langgraph_approval.py` use.
 
 ## ADK: tools in parallel
 
@@ -26,11 +28,11 @@ The key changes each time TraceLocal restarts, so repeat this step if an export 
 .venv/bin/python examples/agents/adk_tools.py
 ```
 
-In **Explorer**, open the older of the two `invoke_workflow weather_agent` traces. The model asks for two cities, both `get_weather` calls overlap, and a second model call writes the answer. **Open session** shows both questions together. A model this small can choose different calls, so your trace may vary.
+In **Runs**, open `weather_agent`, then **Open turn** on the first of its two turns and **Timeline**. The model asks for two cities, both `get_weather` calls overlap, and a second model call writes the answer. **Whole session** shows both questions together. A model this small can choose different calls, so your trace may vary.
 
 <p align="center"><img src="../../assets/adk-tools.png" alt="An ADK agent: a model call, two overlapping get_weather calls, and a second model call" width="620"></p>
 
-ADK already produces OpenTelemetry spans. [`adk_tracing.py`](adk_tracing.py) only points them at TraceLocal, so you can copy it for your own agent.
+ADK already produces OpenTelemetry spans. [`adk_tracing.py`](adk_tracing.py) only points them at TraceLocal, so you can copy it for your own agent. With a capture key, it also turns on the two OpenTelemetry settings that ADK needs to include messages.
 
 ## ADK: a workflow with a retry
 
@@ -38,7 +40,7 @@ ADK already produces OpenTelemetry spans. [`adk_tracing.py`](adk_tracing.py) onl
 .venv/bin/python examples/agents/adk_workflow.py
 ```
 
-One step fails on purpose the first time, so ADK prints a traceback before the result. Open `invoke_workflow text_workflow` and turn on **Show internal spans**: TraceLocal treats ADK workflow steps as internal for now. Three steps start together, `count_characters` fails and is retried, and `reverse_string` is the one that holds up the rest.
+One step fails on purpose the first time, so ADK prints a traceback before the result. Open `text_workflow`. The banner says which step failed and why. Three steps start together, `count_characters` fails and is retried, and `reverse_string` is the one that holds up the rest.
 
 <p align="center"><img src="../../assets/adk-workflow.png" alt="Three parallel ADK steps. count_characters fails, then succeeds on its second attempt" width="620"></p>
 
@@ -48,9 +50,7 @@ One step fails on purpose the first time, so ADK prints a traceback before the r
 .venv/bin/python examples/agents/langgraph_react.py
 ```
 
-Open `ReAct agent`. **Execution** shows `call_model`, then `tools`, then `call_model` again, with the tokens for each model call. In **Sessions**, **Graph** draws the same run as a map.
-
-To read the messages too, start TraceLocal with `./TraceLocal.command --allow-redacted` and also export `TRACELOCAL_CAPTURE_KEY` with the key from **Integrations → Copy capture key**.
+Open `ReAct agent`. **Timeline** shows `call_model`, then `tools`, then `call_model` again, with the tokens for each model call. **Graph** draws the same run as a map.
 
 ## LangGraph: wait for approval
 
@@ -58,13 +58,13 @@ To read the messages too, start TraceLocal with `./TraceLocal.command --allow-re
 .venv/bin/python examples/agents/langgraph_approval.py
 ```
 
-This writes two `Joke approval` traces in one session: one that pauses, and one that resumes. Open the longer one, then **Pauses & state**. Three `generate_joke` tasks start together, and `approve` pauses the run.
+This writes one `Joke approval` session with two turns: one that pauses, and one that resumes. **Open turn** on the first, then **Pauses & state**. Three `generate_joke` tasks start together, and `approve` pauses the run.
 
 <p align="center"><img src="../../assets/langgraph-approval.png" alt="LangGraph tasks in time order: three generate_joke tasks start together, then approve pauses" width="620"></p>
 
 ## Use your own agent
 
-TraceLocal shows only names it was told to expect; all others appear as `operation`. Add yours to the line after `--allow-names` in [`desktop/collector.args`](../../desktop/collector.args), separated by commas, and restart the launcher. The desktop app includes that file when it is built, so rebuild it too. ADK names include the operation, such as `invoke_agent my_agent` or `execute_tool my_tool`.
+**Connect** has the setup for ADK, LangGraph, plain Python and any OpenTelemetry exporter. Step, tool and model names appear as your agent reports them.
 
 Set `TRACELOCAL_PORT` if your collector doesn't use port 4318.
 

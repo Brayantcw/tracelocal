@@ -23,7 +23,7 @@ class _Observer(TraceLocalCallback):
     def on_chain_error(self, error, **kwargs):
         from langgraph.errors import GraphInterrupt
 
-        self._end(failed=not isinstance(error, GraphInterrupt), **kwargs)
+        self._end(failed=not isinstance(error, GraphInterrupt), error=error, **kwargs)
 
     def on_chain_start(self, serialized, inputs, **kwargs):
         if kwargs.get("parent_run_id") is not None:

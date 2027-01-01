@@ -1,7 +1,7 @@
 import { useMemo, useState, type RefObject } from "react";
 import { Background, Controls, ReactFlow, type Edge, type Node, type Viewport } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import type { Span } from "./src";
+import { time, title, type Span } from "./Trace";
 
 type Part = Span & { calls: Span[]; failures: number };
 type Branch = { span: Part; children: Branch[]; depth: number; x: number };
@@ -46,7 +46,7 @@ function agentMap(traces: [Span, number][][]): [Part, number][] {
       while (stack.length && stack.at(-1)![1] >= depth) stack.pop();
       const caller = stack.at(-1)?.[0];
       const siblings = (caller ?? top).children;
-      const key = `${span.kind}:${encodeURIComponent(span.name)}`;
+      const key = `${span.kind}:${encodeURIComponent(title(span))}`;
       let node = siblings.get(key);
       if (!node) {
         node = { part: { ...span, id: caller ? `${caller.part.id}/${key}` : key, calls: [], failures: 0 }, children: new Map() };
@@ -87,9 +87,9 @@ export function Graph({ traces, active, inspect, saved }: {
     return {
       id: span.id, position: { x, y: depth * 148 }, width: 183, height: 94,
       className: `step ${span.kind} ${span.failures ? "failed" : ""} ${active && span.calls.includes(active) ? "current" : ""}`,
-      ariaLabel: span.name,
+      ariaLabel: title(span),
       data: { label: <>
-        {children.length > 0 && <button className="nodrag fold" aria-label={`${collapsed ? "Expand" : "Collapse"} ${span.name}`}
+        {children.length > 0 && <button className="nodrag fold" aria-label={`${collapsed ? "Expand" : "Collapse"} ${title(span)}`}
           onClick={event => {
             event.stopPropagation();
             const next = new Set(folded);
@@ -97,16 +97,16 @@ export function Graph({ traces, active, inspect, saved }: {
             if (saved) saved.current.folded = next;
             setFolded(next);
           }}>{collapsed ? "+" : "−"}</button>}
-        {calls.length > 1 && <select className="nodrag calls" aria-label={`Inspect ${span.name} call`} value=""
+        {calls.length > 1 && <select className="nodrag calls" aria-label={`Inspect ${title(span)} call`} value=""
           onClick={event => event.stopPropagation()} onChange={event => inspect(calls[Number(event.target.value)])}>
           <option value="" disabled>Calls</option>
           {calls.map((call, i) => <option key={i} value={i}>
-            {i + 1}. {new Date(call.start / 1000).toLocaleTimeString()} · {((call.end - call.start) / 1000).toFixed(1)} ms{call.failed && " · Failed"}
+            {i + 1}. {new Date(call.start / 1000).toLocaleTimeString()} · {time(call.end - call.start)}{call.failed && " · Failed"}
           </option>)}
         </select>}
         <small>{span.kind || "other"}</small>
-        <strong title={span.name}>{span.name}</strong>
-        <small>{span.calls.length === 1 ? "1 call ·" : `${span.calls.length} calls · avg`} {(span.calls.reduce((sum, c) => sum + c.end - c.start, 0) / span.calls.length / 1000).toFixed(1)} ms{span.failures > 0 && <span className="error"> · {span.failures} failed</span>}</small>
+        <strong title={title(span)}>{title(span)}</strong>
+        <small>{span.calls.length === 1 ? "1 call ·" : `${span.calls.length} calls · avg`} {time(span.calls.reduce((sum, c) => sum + c.end - c.start, 0) / span.calls.length)}{span.failures > 0 && <span className="error"> · {span.failures} failed</span>}</small>
       </> }
     };
   });
@@ -114,7 +114,10 @@ export function Graph({ traces, active, inspect, saved }: {
     const calls = ordered.find(([part]) => part.id === id)![0].calls;
     inspect(calls.reduce((a, b) => b.start > a.start ? b : a));
   }
-  return <div className="graph">
+  return <div className="graph" onKeyDown={event => {
+    const node = (event.target as HTMLElement).closest<HTMLElement>(".react-flow__node");
+    if (node === event.target && node?.dataset.id && ["Enter", " "].includes(event.key)) { event.preventDefault(); open(node.dataset.id); }
+  }}>
     <ReactFlow nodes={nodes} edges={edges} nodesDraggable={false} nodesConnectable={false}
       defaultViewport={viewport} fitView={!viewport} fitViewOptions={{ padding: .14, maxZoom: 1.15, minZoom: .5 }} minZoom={.05}
       onMoveEnd={(_, next) => { if (saved) saved.current.viewport = next; }}

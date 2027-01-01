@@ -5,6 +5,7 @@ mod gateway;
 mod graph;
 mod ingest;
 mod projects;
+mod runs;
 mod storage;
 
 use axum::{
@@ -97,6 +98,9 @@ fn listen_for_reopen(
 struct Options {
     #[arg(long)]
     allow_redacted: bool,
+    /// Show step, tool and model names and failure reasons without approving each one.
+    #[arg(long)]
+    observe_names: bool,
     #[arg(long)]
     keychain: bool,
     #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..=3650))]
@@ -199,10 +203,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stop = CancellationToken::new();
     let drain = CancellationToken::new();
     let (sender, receiver) = mpsc::channel(32);
+    let capture = Arc::new(std::sync::atomic::AtomicBool::new(opts.allow_redacted));
     let collector = ingest::Collector {
+        observe: opts.observe_names,
         catalog: projects::Catalog::default(),
         models: Arc::new(opts.allow_models.iter().cloned().collect()),
-        capture_enabled: opts.allow_redacted,
+        capture: capture.clone(),
         names: Arc::new(opts.allow_names.into_iter().collect()),
         fields: Arc::new(opts.allow_fields.into_iter().collect()),
         sender,
@@ -235,6 +241,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|(listener, _)| listener.local_addr().unwrap().port());
     let db = storage::open(&path, opts.retention_days).await?;
     collector.catalog.load(&db).await?;
+    if runs::saved_capture(&db).await? {
+        access.lock().unwrap().set_capture(true);
+        capture.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     #[cfg(unix)]
     if desktop && !codes.lock().unwrap().is_empty() {
         listen_for_reopen(path.parent().unwrap(), codes.clone(), stop.clone())?;
@@ -272,6 +282,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/analytics", get(analytics::report))
         .route("/api/v1/analytics/traces", get(analytics::traces))
         .layer(axum::Extension(cache))
+        .route("/api/v1/runs", get(runs::list))
+        .route(
+            "/api/v1/messages",
+            post(runs::set_capture).delete(runs::delete_messages),
+        )
+        .layer(axum::Extension(runs::Capture {
+            access: access.clone(),
+            enabled: capture,
+        }))
         .route("/api/v1/sessions", get(storage::sessions))
         .route("/api/v1/sessions/{id}", get(storage::turns))
         .route("/api/v1/sessions/{id}/steps", get(storage::steps))

@@ -1,4 +1,4 @@
-import type { Span } from "./src";
+import type { Span } from "./Trace";
 
 const labels = {
   checkpoint: "Checkpoint", state: "State schema", started: "Task started",

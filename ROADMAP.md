@@ -36,7 +36,7 @@ for current behavior. The priorities below are proposals, not release dates.
    resume traces when the exporter provides a reliable identifier.
 3. **Make usage totals consistent.** Check parent and child token counts
    against live Copilot CLI and Claude Code sessions. Add synthetic fixtures
-   for repeated totals, cached input and missing usage. Explorer, comparison
+   for repeated totals, cached input and missing usage. Runs, comparison
    and Analytics should agree on model usage and distinguish unknown from zero.
 4. **Browse longer sessions.** Replace the latest-100 limits with paginated
    sessions and turns. Preserve the selected trace and pinned baseline while

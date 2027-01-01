@@ -17,8 +17,8 @@ are required. The build targets the current Mac's architecture and uses
 ad-hoc signing for local use, not Developer ID signing or notarization.
 
 When launched on its own, the app starts its bundled `tracelocal` on
-loopback ports 4318 (HTTP) and 4317 (gRPC), with metadata-only capture,
-the launcher's allowlists and 30-day retention. The menu bar shows
+loopback ports 4318 (HTTP) and 4317 (gRPC), with messages off,
+the launcher's settings and 30-day retention. The menu bar shows
 **Collector managed by app**. Closing the window hides it. Quitting the app
 asks the collector to finish pending writes and stop.
 
@@ -26,7 +26,7 @@ If `TraceLocal.command` is already running, the app instead requests a
 single-use sign-in code from its private socket and displays **Using existing
 collector**. In that mode the running collector supplies the dashboard
 version and configuration. Keep its Terminal open. To use optional flags
-such as `--gateway` or `--allow-redacted`, quit the app, start the launcher
+such as `--gateway`, quit the app, start the launcher
 with those flags, then open the app. If the collector stops, quit and
 reopen the app to reconnect or start a new collector.
 
@@ -64,16 +64,19 @@ strings of at least 32 characters. Generate each separately with
 | Access | Server environment override | Where to get a runtime key |
 | --- | --- | --- |
 | Dashboard sign-in and administration | `TRACELOCAL_ADMIN_KEY` | Use the launcher for automatic sign-in |
-| Metadata ingestion (HTTP/gRPC) | `TRACELOCAL_KEY` | Integrations → Copy ingestion key |
-| Redacted ingestion (HTTP/gRPC) | `TRACELOCAL_CAPTURE_KEY` | Integrations → enable redacted mode → Copy capture key |
-| Gateway requests only | `TRACELOCAL_GATEWAY_KEY` | Gateway → Copy gateway key |
-| GET APIs including retained messages | `TRACELOCAL_READ_KEY` | Integrations → Read-only API access |
+| Metadata ingestion (HTTP/gRPC) | `TRACELOCAL_KEY` | Connect → Coding assistants → Copy ingestion key |
+| Redacted ingestion (HTTP/gRPC) | `TRACELOCAL_CAPTURE_KEY` | Connect → Include messages → Copy terminal setup with key |
+| Gateway requests only | `TRACELOCAL_GATEWAY_KEY` | Connect → Local models → Copy gateway key |
+| GET APIs including retained messages | `TRACELOCAL_READ_KEY` | Connect → Coding assistants → Read-only API access |
 
-**Metadata-only is enforced by default.** To permit redacted exports,
-stop the server and start `./TraceLocal.command --allow-redacted` (add
-`--gateway` if needed). Each client must also choose redacted mode and
-use its separate capture key. Returning to locked mode prevents new
-content writes; previously retained content keeps its original expiration.
+**Messages are off by default.** Choose them for each agent with **Include
+messages** in **Connect**. That changes the snippet to redacted mode and to the
+separate capture key. Copying that key also lets the collector save messages;
+the setting is stored in the database and survives restarts.
+`--allow-redacted` turns it on for one launch. The switch in **Settings**
+turns saving off for every agent at once, while clients that still send
+content keep delivering metadata. Saved messages keep their original
+expiration unless you choose **Delete saved messages**.
 
 **Rotate** replaces one scope's shared key immediately for new requests.
 Update all clients sharing that scope. By default keys are generated in
@@ -135,7 +138,7 @@ directory. Use a private directory with restricted filesystem permissions.
 
 ## Projects, environments and agent versions
 
-Use **Projects → Register a release** to approve an exact combination of
+Use **Settings → Register a release** to approve an exact combination of
 three static labels. Each accepts 1–48 ASCII letters, digits, dots, hyphens
 or underscores. Use non-sensitive names: the catalog persists independently
 of trace retention. These labels organize telemetry; they do not isolate
@@ -150,14 +153,14 @@ with Client(names=["research"], project="booking", environment="local", version=
 ```
 
 The booking demo's `local` releases `v1` and `v2` are pre-registered.
-For a CLI, select the release under **Integrations** before copying the
+For a CLI, select the release under **Connect → Coding assistants** before copying the
 launch command. For OTLP, set the resource attributes `tracelocal.project`,
 `deployment.environment.name` and `service.version`. A producer must send
 all three. Only the first approved combination on a newly inserted span
 is assigned to a trace. Older traces, unknown combinations and unlabeled
 gateway requests remain available without labels.
 
-Filter **Explorer** or **Analytics** by any of the three fields. Analytics
+Filter **Runs** by release, or **Analytics** by any of the three fields. Analytics
 saved filters and drill-down preserve these settings. `GET /api/v1/projects`
 lists approved releases; `POST /api/v1/projects` registers a JSON object with
 `project`, `environment`, `version`. The trace list and both analytics
@@ -165,8 +168,8 @@ endpoints accept these same optional query parameters.
 
 ## Compare two traces
 
-Select a trace and **Pin as baseline**. Change filters or sessions, select
-a different trace and **Compare with baseline**. Swap the sides to reverse
+Open a run or one turn and choose **Compare…**. Change filters or open
+another run or turn, then choose **Compare with** the first one. Swap the sides to reverse
 the deltas. The read-only endpoint
 `GET /api/v1/compare?baseline=<trace_id>&candidate=<trace_id>` uses all
 stored spans for each trace and returns metadata, not conversation text.
@@ -189,31 +192,41 @@ Choose **Analytics** to compare the last hour, 24 hours, 7 days or 30 days.
 The authenticated API is `GET /api/v1/analytics?hours=24&source=other`.
 Allowed hour values are `1`, `24`, `168` and `720`; omit `source` for
 all sources, or select `copilot`, `claude`, `ollama`, `lmstudio` or `other`.
-Add `failed=true` for traces with any failed span. The page refreshes every
+Add `failed=true` for traces with any failed span, or `agent` for one agent's
+name. Changes compare with the previous period of the same length. The page refreshes every
 30 seconds and marks stale snapshots when a refresh fails. Hover or focus a
-chart bar for local-time details. Select a populated bar or **Explore traces**
-to open matching traces in Explorer. **Back to analytics** restores the
+chart bar for local-time details. Select a populated bar or **Show N runs**
+to open the matching traces. **Back to analytics** restores the
 rolling filter. Use **Save filter** to name a source, rolling range and
 failure setting. Saving the same name replaces it; × removes it. Filter
 names and settings persist in this browser, not in SQLite.
 
 The authenticated `GET /api/v1/analytics/traces` endpoint takes `start`
 (inclusive) and `end` (exclusive) in Unix microseconds, optional `source`,
-`failed` and zero-based `page`. It returns `traces` and `more`. Each page
+`failed`, `agent`, `step` (a step's name or model) and zero-based `page`.
+With `failed=true`, `step` must itself have failed, and `reason` narrows it to
+one error. It returns `traces` and `more`. Each page
 contains up to 100 traces ordered newest first. Drill-down fixes the time
 bounds, not the database snapshot: late arrivals and retention can change
 the results. All charts open the traces in that interval, not just outliers.
 
+| Section | Use it to answer |
+| --- | --- |
+| **What fails** | Which step starts the failures, for what reason, and did the run recover? Long numbers such as IDs are ignored when grouping reasons |
+| **Agents** | Which agent is slow or costly, and is the time spent in models or tools? Select one to filter the page |
+| **Runs worth a look** | Which runs were slowest, used most tokens or called models most often? Many calls can mean a loop |
+| **Tools, Models, Other steps** | Which one is slow or unreliable? Model speed is output tokens divided by call time, including the wait for the first token |
+
 - The report uses all stored traces starting in the rolling window, not just
-  Explorer's latest 100. The source filter follows Explorer's trace source.
+  the latest 100 shown in Runs. The source filter follows the trace's source.
   On mixed traces, operation rows identify the individual span source.
   Synthetic demos count too. Any failed span makes its trace a failure.
 - P50, P95 and P99 are nearest-rank percentiles of end-to-end trace duration.
   Chart intervals are 5 minutes, 1 hour, 6 hours or 1 day respectively.
   The overall percentiles are computed from traces, not bucket averages.
 - Model totals count reported input and output on `llm` and `embedding`
-  spans only. Explorer sums raw counts including parent agents, so its total
-  can differ. Missing token counts add nothing. Tool rows count tool spans,
+  spans only, as does Runs, which uses raw counts when a trace has no such
+  spans. Missing token counts add nothing. Tool rows count tool spans,
   not necessarily unique logical actions.
 - **Usage coverage** counts calls with both input and output fields (input
   only for embeddings). Explicit zeros count as reported. Older records
@@ -221,8 +234,9 @@ the results. All charts open the traces in that interval, not just outliers.
   marked partial if usage or rates are incomplete. Claude native input
   includes cache reads and creation; standard GenAI counts are fallbacks,
   not additional tokens. Previously discarded counts cannot be reconstructed.
-- Only exact model names from `--allow-models` are recorded. Python also
-  requires `Client(models=[...])`; set `usage["model"]` on an LLM span,
+- Without `--observe-names`, only exact model names from `--allow-models`
+  are recorded. Python also
+  requires `Client(models=[...])` or `models="*"`; set `usage["model"]` on an LLM span,
   or use the LangChain callback with a model that reports its name. The
   collector recognizes `gen_ai.request.model`, `gen_ai.response.model`,
   `llm.model_name` and `model`. Unidentified historical calls cannot be
@@ -237,7 +251,7 @@ the results. All charts open the traces in that interval, not just outliers.
 ## Local AI gateway (optional)
 
 With the app stopped, run `./TraceLocal.command --gateway`. The plain
-launcher leaves the proxy off. Open **Gateway** for the base URLs, local
+launcher leaves the proxy off. Open **Connect → Local models** for the base URLs, local
 key and per-model measurements. Configure an OpenAI-compatible client with
 one of these URLs and use the **gateway key** as the client's API key:
 
@@ -301,8 +315,8 @@ ollama serve  # if needed, in a separate terminal
 ollama pull qwen2.5:0.5b
 ```
 
-With `--allow-redacted` enabled, choose redacted mode and copy
-**Integrations → Copy capture key**, then run:
+Choose **Connect → LangGraph**, check **Include messages**, choose **Copy
+terminal setup with key** and paste it in your terminal, then run:
 
 ```sh
 .venv/bin/python examples/booking.py --redacted
@@ -321,7 +335,7 @@ result for the actual demo state. The graph checks availability, stores
 the pending table in an in-memory checkpointer, and only calls the reservation
 tool on an explicit `Confirm`. The two turns share a TraceLocal session UUID.
 
-Open **Sessions** and select the newest session to read both turns. Select a span to inspect
+Open the newest entry in **Runs** to read both turns. Select a span to inspect
 the graph. The callback option `agent_input="message"` records the root
 string input once per turn instead of repeated chat prompts when redacted
 capture is enabled. LangSmith tracing is disabled for this example.
@@ -331,7 +345,7 @@ database and captures screenshots in `target/screenshots/booking/`.
 
 ## LangGraph event debugger
 
-Open **Sessions**, select a trace of a new booking demo, then **Pauses & state**.
+In **Runs**, open a new booking demo, **Open turn**, then **Pauses & state**.
 On the first trace, choose **Tasks & interrupts** to see the pause at
 `Await confirmation`. The example calls LangGraph `interrupt()` and waits
 for another input. The scripted demo supplies `Confirm` automatically;
@@ -344,7 +358,8 @@ whether a value changed. The dashboard cannot resume or replay operations.
 Install `uv pip install -e 'sdk/python[langgraph]'` for an existing
 LangGraph 1.1+ graph. Start the collector with `--allow-fields pending,result`
 and `--allow-names "Booking agent,Confirm table"` (adapt both lists to
-your graph). No state fields are accepted by default. The macOS launcher
+your graph), or with `--observe-names` to accept all names and field names.
+No state fields are accepted by default. The macOS launcher
 approves the booking demo's `message,pending,result,reply` field names.
 
 ```python
@@ -380,14 +395,16 @@ not TraceLocal; its state disappears when the Python process exits.
 
 ## Graph and sessions
 
-Open **Sessions → Create demo session** for an offline two-turn calculator
-example. This writes two synthetic traces to the local database. Fixed
-messages are included only with `--allow-redacted`, for 24 hours. It needs no
+On an empty database, **Try a sample run** writes an offline two-turn
+calculator example. This writes two synthetic traces to the local database. Fixed
+messages are included only while saving is on in **Settings**, for 24 hours. It needs no
 provider credentials or external requests.
 
-The left panel lists the sessions, with the traces of the open one. A
-session has three views. **Conversation** shows each question and its final
-answer; open the line between them for the steps. **Execution** shows the
+**Runs** lists conversations and single traces, newest first, with the
+question if messages were kept, and marks runs that failed or wait for a
+reply. Search looks through names, models, failure reasons and kept messages
+of the latest 2,000 traces. A session has three views. **Conversation** shows each question and its final
+answer; open the line between them for the steps. **Timeline** shows the
 steps of every turn on one time scale, without the time between turns.
 **Graph** maps the agent: calls with the same kind, name and caller are
 merged into one box with their count, average time and failures. It is built
@@ -395,15 +412,15 @@ from recorded calls, so parts that haven't run are missing, and lines show
 what called what, not the order. Drag to pan, use the controls to
 zoom or fit, and +/− to expand or collapse a branch. Different root names
 or kinds have separate branches. Select a box to open its latest call or
-use **Calls** to inspect an earlier one. **Back to session** restores the
+use **Calls** to inspect an earlier one. **Whole session** restores the
 tab, expanded turns, collapsed branches and graph viewport.
 Sessions of more than five traces start with only
 the latest three turns expanded.
 Views without content use up to 2,000 steps.
 
-A trace has **Conversation**, **Execution** with an inspector for timing,
-token counts and retained fields, and **JSON**. LangGraph traces add **Pauses
-& state**. Traces without a session keep their own **Graph**. When internal
+A trace has **Conversation**, **Timeline** with an inspector for timing,
+token counts, the failure reason and retained fields, **Graph** and **JSON**. LangGraph traces add **Pauses
+& state**. When internal
 spans are hidden the graph connects a step to its closest visible ancestor;
 the inspector still shows the actual parent ID.
 
@@ -426,27 +443,26 @@ Grouping accepts `tracelocal.session`, `gen_ai.conversation.id`, `session.id`
 or `session_id` on resources or spans. Use random 32-hex or UUID identifiers,
 not human-readable names. Resource IDs take precedence; the first grouped
 span associates its trace with the source and ID. Older traces without an ID
-stay in Explorer. Filtering and content capture are independent of grouping.
+appear in Runs on their own. Filtering and content capture are independent of grouping.
 
-**Sessions** lists up to 100 sessions, named after their first trace.
-The selected session stays open as newer sessions arrive, even if it falls
-outside the latest 100.
-Open one to see its latest 100 traces in order and read the conversation;
-select a trace to inspect it. Counts cover the whole session. In Explorer,
-**Open session** goes from a trace to its session. The conversation shows
+**Runs** lists the latest 100 sessions and single traces from the latest
+2,000 traces. The selected run stays open as newer ones arrive.
+Open a session to see its latest 100 traces in order and read the
+conversation; **Open turn** inspects one of them. Counts cover the whole
+session. The conversation shows
 up to 200 unexpired content-bearing spans from those traces in chronological
 turns. A notice marks omitted messages; open the trace to read them.
 Expired messages are removed after 24 hours. Click a message's span link to see its timing. These authenticated
-reads use `/api/v1/sessions`, `/api/v1/sessions/{id}`,
+reads use `/api/v1/runs`, `/api/v1/sessions`, `/api/v1/sessions/{id}`,
 `/api/v1/sessions/{id}/steps` and `/api/v1/sessions/{id}/history`. The demo uses `POST /api/v1/demo`.
 
 ## Inspecting conversations
 
 Metadata-only is the default. To try the inspector offline, run
 `.venv/bin/python examples/conversation.py` with `TRACELOCAL_CAPTURE_KEY`
-exported and `--allow-redacted` enabled on the server.
+from **Connect → LangGraph → Include messages** exported.
 Open **research → Conversation**. Open the steps to see tool arguments and results, or
-click a span link to inspect timing. **Execution** hides routine internal
+click a span link to inspect timing. **Timeline** hides routine internal
 spans unless expanded; **JSON** shows retained data, never the raw OTLP request.
 
 For a new Copilot CLI or Claude Code session, select **Include redacted
@@ -478,7 +494,7 @@ may retain older pages; this is not guaranteed physical erasure.
 
 ## GitHub Copilot CLI and Claude Code
 
-Open **Integrations** and select the CLI. **Test local collector** submits
+Open **Connect → Coding assistants** and select the CLI. **Test local collector** submits
 an empty protobuf request to verify the key and endpoint without creating
 a trace. Copy the launch command into a Bash or Zsh terminal in your project.
 If the matching ingestion or capture key is not exported, paste it at the hidden prompt.
@@ -492,10 +508,11 @@ settings. These settings do not redirect inference or disable vendor telemetry.
 
 The dashboard tracks distinct trace IDs per source and the local receipt
 time of the last new span, not whether a CLI process is running. Unknown
-and historical spans remain under Other / SDK. For mixed traces Explorer
+and historical spans remain under Other / SDK. For mixed traces Runs
 shows the most recently received recognized source. Claude input totals
 include cache reads and cache creation. Dynamic model and tool names are
-replaced by fixed labels. The server upgrades the existing database on
+replaced by fixed labels unless the server runs with `--observe-names`, as
+the app and launcher do. The server upgrades the existing database on
 startup; use the new binary for subsequent launches.
 
 ## Instrumentation
@@ -513,8 +530,9 @@ with Client(names=["research", "summarize"]) as client:
 print(client.dropped)
 ```
 
-Use static, non-sensitive names, approved both in `Client(names=...)` and
-the server's `--allow-names` list. Other names become `operation`.
+Use static, non-sensitive names, approved in `Client(names=...)`; `"*"`
+sends them all. A server without `--observe-names` also needs them on its
+`--allow-names` list. Other names become `operation`.
 The client supports regular functions and coroutines, not streaming generators.
 The context manager flushes the bounded background queue and waits for
 delivery attempts to finish. Use `client.stats` to inspect `sent`, `queued`,
@@ -547,7 +565,7 @@ the collector. The launcher waits for shutdown.
 
 The browser pauses polling when hidden and refreshes when visible again.
 Trace details are reused until their summary changes or content expires.
-Execution timelines show up to 100 rows per page. Analytics caches aggregate
+Timelines show up to 100 rows per page. Analytics caches aggregate
 reports for up to 30 seconds per range and source, invalidating on writes and
 retention cleanup. Exact percentile computation uses memory proportional to
 the trace count in the selected window; no raw messages enter the cache.

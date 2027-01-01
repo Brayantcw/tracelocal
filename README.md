@@ -52,11 +52,11 @@ The launcher opens a signed-in browser tab. Keep the terminal open, and press Ct
 
 ### See your first trace
 
-Choose **Sessions → Create demo session** to write two synthetic calculator traces, select one, then open **Execution** to see how long each operation took. No Python setup is needed.
+The first screen shows how to connect an agent. Choose **Try a sample run** to write a synthetic two-turn calculator conversation, then open **Timeline** to see how long each step took. No Python setup is needed.
 
 ## Python examples
 
-With TraceLocal running, open a second terminal in the repository root. Use Python 3.11+ and [uv](https://docs.astral.sh/uv/). At the hidden prompt, paste the key from **Integrations → Copy ingestion key**.
+With TraceLocal running, open a second terminal in the repository root. Use Python 3.11+ and [uv](https://docs.astral.sh/uv/). At the hidden prompt, paste the key from **Connect → Coding assistants → Copy ingestion key**.
 
 ```sh
 uv venv --python 3.11
@@ -65,7 +65,7 @@ export TRACELOCAL_KEY="$(.venv/bin/python -c 'from getpass import getpass; print
 .venv/bin/python examples/demo.py
 ```
 
-In **Explorer**, open `research`. You should see a `lookup` tool call followed by a `summarize` model call reporting 80 input and 15 output tokens.
+In **Runs**, open `research`. You should see a `lookup` tool call followed by a `summarize` model call reporting 80 input and 15 output tokens.
 
 By default the server generates new keys on restart. If exports stop working, copy the current ingestion key and repeat the `export` command.
 
@@ -74,7 +74,7 @@ By default the server generates new keys on restart. If exports stop working, co
 | [`demo.py`](examples/demo.py) | The smallest useful trace | |
 | [`parallel.py`](examples/parallel.py) | [Tools that overlap](#see-what-ran-in-parallel) | |
 | [`recovery.py`](examples/recovery.py) | [A failure and its retry](#find-out-why-a-run-failed) | |
-| [`conversation.py`](examples/conversation.py) | [Redacted messages](#read-the-conversation-if-you-choose-to) | Redacted capture turned on |
+| [`conversation.py`](examples/conversation.py) | [Redacted messages](#read-the-conversation-if-you-choose-to) | [Messages turned on](#read-the-conversation-if-you-choose-to) |
 | [`booking.py`](examples/booking.py) | [A session](#follow-a-whole-conversation), [where it paused](#see-where-an-agent-paused) and [two versions of it](#compare-two-versions) | [Ollama and Qwen](GUIDE.md#local-langgraph-booking-agent) |
 | [`gateway.py`](examples/gateway.py) | [Tracing without the SDK](#trace-local-models-without-an-sdk) | Ollama or LM Studio |
 | [`agents/`](examples/agents/README.md) | [Google ADK and LangGraph agents](#trace-google-adk-and-langgraph-agents) | Ollama and Qwen for two of the four |
@@ -94,7 +94,7 @@ ollama pull qwen2.5:0.5b
 .venv/bin/python examples/agents/langgraph_react.py      # a model and tool loop
 ```
 
-Each run appears in **Explorer** within two seconds. This is `adk_tools.py`: the model asks for two cities, the lookups overlap, and a second model call writes the answer.
+Each run appears in **Runs** within two seconds. This is `adk_tools.py`: the model asks for two cities, the lookups overlap, and a second model call writes the answer.
 
 <p align="center"><img src="assets/adk-tools.png" alt="An ADK agent: a model call, two overlapping get_weather calls, and a second model call" width="620"></p>
 
@@ -106,7 +106,7 @@ The [walkthrough](examples/agents/README.md) explains what to look for in each t
 .venv/bin/python examples/parallel.py
 ```
 
-Open **research → Execution**. The two `lookup` calls overlap, and `summarize` starts only when the slower one is done, so that is the one to speed up.
+Open **research → Timeline**. The two `lookup` calls overlap, and `summarize` starts only when the slower one is done, so that is the one to speed up.
 
 <p align="center"><img src="assets/parallel.png" alt="A timeline with two overlapping lookup calls of 81 and 51 ms, followed by summarize" width="820"></p>
 
@@ -116,23 +116,23 @@ Open **research → Execution**. The two `lookup` calls overlap, and `summarize`
 .venv/bin/python examples/recovery.py
 ```
 
-In **Sessions**, select the failed trace and **Pin as baseline**, then select the retry and **Compare with baseline**. The lookup failed the first time, so `summarize` was never called.
+**Runs** shows which step failed. Open the run, then **Open turn** on the first turn and **Compare…**. Go back to **Whole session**, open the second turn and choose **Compare with research**. The lookup failed the first time, so `summarize` was never called.
 
 <p align="center"><img src="assets/recovery.png" alt="A failed run next to its retry. Only the retry called summarize" width="820"></p>
 
 ### Follow a whole conversation
 
-Each message to an agent is one trace, and a session keeps them together. Pass the same `session_id` to the client for every turn, then open the session in **Sessions**. In **Explorer**, **Open session** takes you there from any trace.
+Each message to an agent is one trace, and a session keeps them together. Pass the same `session_id` to the client for every turn, and **Runs** shows them as one row.
 
 **Conversation** shows each question with its answer, and folds the steps in between into one line. Long messages are shortened, and a long session opens with only its latest turns expanded.
 
-<p align="center"><img src="assets/session.png" alt="A session of the booking agent, with its two traces on the left and the conversation on the right" width="820"></p>
+<p align="center"><img src="assets/session.png" alt="A session of the booking agent, selected in the list of runs, with its conversation on the right" width="820"></p>
 
-The messages are shown because [redacted capture](#read-the-conversation-if-you-choose-to) was on. Without it, the session opens on **Execution**, which shows every step of every turn on one time scale:
+The messages are shown because [messages](#read-the-conversation-if-you-choose-to) were on. Without them, the session opens on **Timeline**, which shows every step of every turn on one time scale:
 
 <p align="center"><img src="assets/session-execution.png" alt="Every step of both booking turns as a timeline" width="820"></p>
 
-**Graph** groups repeated calls by name, kind and caller, with counts, average times and failures. Select a node for its latest call or use **Calls** to inspect an earlier one. **Back to session** returns to the same view.
+**Graph** groups repeated calls by name, kind and caller, with counts, average times and failures. Select a node for its latest call or use **Calls** to inspect an earlier one. **Whole session** returns to the same view.
 
 <p align="center"><img src="assets/session-graph.png" alt="A map of the booking agent: its four steps, and the tools and models they call" width="820"></p>
 
@@ -144,7 +144,7 @@ This LangGraph agent runs on a real `qwen2.5:0.5b` model in Ollama and books a t
 ./TraceLocal.command --booking-demo
 ```
 
-Open the first trace in **Sessions**, then **Pauses & state**. This tab appears only for LangGraph agents that use the [event adapter](GUIDE.md#langgraph-event-debugger). The agent finds a table, writes a reply, and pauses until someone confirms.
+Open the run, then **Open turn** on the first turn, then **Pauses & state**. This tab appears only for LangGraph agents that use the [event adapter](GUIDE.md#langgraph-event-debugger). The agent finds a table, writes a reply, and pauses until someone confirms.
 
 <p align="center"><img src="assets/booking.png" alt="LangGraph tasks in time order, ending with an interrupt while the agent awaits confirmation" width="820"></p>
 
@@ -176,7 +176,7 @@ The [gateway](GUIDE.md#local-ai-gateway-optional) sits in front of Ollama or LM 
 ./TraceLocal.command --gateway
 ```
 
-Then, in another terminal, paste the key from **Gateway → Copy gateway key**:
+Then, in another terminal, paste the key from **Connect → Local models → Copy gateway key**:
 
 ```sh
 python3 examples/gateway.py
@@ -186,7 +186,7 @@ python3 examples/gateway.py
 
 ### Read the conversation, if you choose to
 
-Messages and tool payloads are off by default. To see them, start TraceLocal with `./TraceLocal.command --allow-redacted` and set `TRACELOCAL_CAPTURE_KEY` to the key from **Integrations → Copy capture key**:
+Messages and tool payloads are off by default. You choose for each agent when you connect it: in **Connect**, pick your framework and check **Include messages**. For this example choose **LangGraph**, then **Copy terminal setup with key**, paste it in your terminal and run:
 
 ```sh
 .venv/bin/python examples/conversation.py
@@ -198,9 +198,9 @@ Open **research → Conversation**, then the folded `lookup` step. The example s
 
 ### Look at the whole day
 
-**Analytics** covers up to 30 days: failures, p50, p95 and p99 latency, tokens, and an estimated cost if you enter your rates. Select a bar to open the traces behind it. This picture uses synthetic traffic with a two-hour problem in it.
+**Analytics** covers up to 30 days and compares them with the period before. It shows which step fails and why, how many of those runs recovered, where each agent spends its time and tokens, and the slowest or most repetitive runs. Add your rates to estimate cost. Every number leads to its runs: select a bar, a step or a failure to open them. This picture uses synthetic traffic with a two-hour problem in it.
 
-<p align="center"><img src="assets/analytics.png" alt="Trace volume, p95 latency and token usage by hour. Failures and latency rise together for two hours" width="820"></p>
+<p align="center"><img src="assets/analytics.png" alt="Run totals, the tool that fails and why, and runs, latency and tokens by hour. Failures and latency rise together for two hours" width="820"></p>
 
 ## Small enough to leave running
 
@@ -208,11 +208,11 @@ Measured on an Apple M4 Pro, with 10 spans per trace:
 
 | | Empty | 100,000 spans | 1,000,000 spans |
 |---|---:|---:|---:|
-| Memory | **11 MB** | 25 MB | **30 MB** |
+| Memory, after opening Analytics | **11 MB** | 27 MB | **86 MB** |
 | Disk | | 24 MB | about 200 MB |
 | List the latest 100 traces | | 0.4 ms | **0.5 ms** |
 | Open one trace | | 0.1 ms | **0.1 ms** |
-| 24-hour analytics, after new data | | 86 ms | 1.2 s |
+| 24-hour analytics, after new data | | 132 ms | 1.7 s |
 | 24-hour analytics, cached | | 0.2 ms | 0.2 ms |
 
 The executable is 10 MB, starts in about 6 ms and uses no measurable CPU when idle. It stores a burst of 100,000 spans at about **270,000 spans per second**. The Python SDK adds about **24 µs per span** to your agent.
@@ -250,7 +250,7 @@ with Client(names=["research", "lookup", "summarize"]) as client:
     research("What changed?")
 ```
 
-Names must also be on the server's `--allow-names` list. Others are shown as `operation`, so a name can't leak anything by accident. The app and the launcher allow the names used in the examples. To add yours, edit [`desktop/collector.args`](desktop/collector.args), then restart the launcher or rebuild the app.
+The SDK sends only the names you list, or all of them with `names="*"`. The app and the launcher show names as your agent reports them, after hiding emails and keys where detected. Run the server without `--observe-names` to keep only names on its `--allow-names` list; others are shown as `operation`.
 
 | You have | Use |
 |---|---|
@@ -258,7 +258,7 @@ Names must also be on the server's `--allow-names` list. Others are shown as `op
 | Google ADK | [Its own OpenTelemetry spans](examples/agents/README.md) |
 | LangChain | [Callbacks](GUIDE.md#langchain-callbacks) |
 | LangGraph | [The event adapter](GUIDE.md#langgraph-event-debugger), with checkpoints and interrupts |
-| Copilot CLI or Claude Code | [A launch command](GUIDE.md#github-copilot-cli-and-claude-code) from **Integrations** |
+| Copilot CLI or Claude Code | [A launch command](GUIDE.md#github-copilot-cli-and-claude-code) from **Connect** |
 | Ollama or LM Studio | [The gateway](GUIDE.md#local-ai-gateway-optional) |
 | Any OTLP exporter | [Protobuf traces](GUIDE.md#protocol-and-privacy-boundary) with an `x-tracelocal-key` header. Logs and metrics are not supported |
 
@@ -266,8 +266,8 @@ Label releases with [projects and versions](GUIDE.md#projects-environments-and-a
 
 ## What stays on disk
 
-- **Metadata only by default:** IDs, approved labels, timing, status and token counts. No prompts or tool payloads.
-- **It expires.** Metadata is deleted after 30 days by default. Redacted content needs both the server and the client to opt in, and is deleted after 24 hours.
+- **Metadata only by default:** IDs, step, tool and model names, the reason a step failed, timing, status and token counts. Emails and keys in names and error messages are hidden where detected, but an error message can still contain private text. No prompts or tool payloads.
+- **It expires.** Metadata is deleted after 30 days by default. Messages are saved only for agents connected with **Include messages**, and are deleted after 24 hours, or when you choose **Delete saved messages** in **Settings**. A switch there stops saving for every agent at once.
 - **Local only.** The HTTP (`4318`) and gRPC (`4317`) listeners accept connections from your own computer, and need a key.
 - **Not encrypted.** TraceLocal doesn't encrypt SQLite, so use disk encryption. Tracing locally doesn't change where your model runs, either.
 
@@ -275,10 +275,8 @@ See [access, capture and retention](GUIDE.md#access-capture-and-retention) for k
 
 ## Current limits
 
-- **Names need approval.** Steps from a new agent appear as `operation` until you allow their names.
 - **Keys change on restart.** Copy the ingestion key again after restarting the app or the launcher. The launcher's `--keychain` option keeps the same key.
-- **Google ADK:** workflow steps are under **Show internal spans**, messages aren't captured, and ADK's legacy telemetry format counts tokens twice.
-- **Failures** show which step failed, but not the error message.
+- **Search** covers the latest 2,000 traces.
 - **Session IDs** must be UUIDs. Others are ignored.
 - **Disk space** is reused after old traces expire, but the database file doesn't shrink.
 
