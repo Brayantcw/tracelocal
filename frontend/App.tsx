@@ -8,33 +8,32 @@ import { Gateway, type GatewayData } from "./Gateway";
 import { Integrations } from "./Integrations";
 import { MessageSettings } from "./Messages";
 import { Projects, labelsQuery, unfiltered, type Release } from "./Projects";
-import { Runs, type Drill, type RunRow } from "./Runs";
+import { Runs } from "./Runs";
+import type { Drill, RunRow } from "./runApi";
 import { sources } from "./Trace";
+import { clearNavigation, clearRunFilters, pages, sessionName, useNavigation, useTabState, type Page } from "./navigation";
 import "./style.css";
 
 const launchCode = new URLSearchParams(location.hash.slice(1)).get("launch");
 if (new URLSearchParams(location.search).has("desktop")) sessionStorage.setItem("tracelocal.desktop", "1");
 const desktop = sessionStorage.getItem("tracelocal.desktop") === "1";
 if (launchCode !== null) history.replaceState(null, "", location.pathname);
-const sessionName = "tracelocal.session";
-const pages = ["Runs", "Analytics", "Connect", "Settings"] as const;
-type Page = typeof pages[number];
+if (launchCode || !sessionStorage.getItem(sessionName)) clearNavigation();
 
 function App() {
   const [key, setKey] = useState(() => launchCode ? "" : sessionStorage.getItem(sessionName) ?? "");
   const [connecting, setConnecting] = useState(Boolean(launchCode));
   const [error, setError] = useState("");
-  const [page, setPage] = useState<Page>("Runs");
+  const { page, drill, setDrill, navigate } = useNavigation();
   const [policy, setPolicy] = useState<Policy>();
   const [catalog, setCatalog] = useState<Release[]>([]);
-  const [labels, setLabels] = useState(unfiltered);
-  const [source, setSource] = useState("");
-  const [drill, setDrill] = useState<Drill>();
-  const [view, setView] = useState<View>({ hours: 24, source: "", failed: false, agent: "", labels: unfiltered });
+  const [labels, setLabels] = useTabState("labels", unfiltered);
+  const [source, setSource] = useTabState("source", "");
+  const [view, setView] = useTabState<View>("analytics", { hours: 24, source: "", failed: false, agent: "", labels: unfiltered });
   const [report, setReport] = useState<Report>();
   const [gateway, setGateway] = useState<GatewayData>();
   const [activity, setActivity] = useState([]);
-  const [tab, setTab] = useState("Agents");
+  const [tab, setTab] = useTabState("connect", "Agents");
   const [latest, setLatest] = useState<RunRow[]>([]);
   const [retry, setRetry] = useState(0);
 
@@ -42,6 +41,7 @@ function App() {
     const response = await fetch("/api/v1/" + path, { signal, headers: { "x-tracelocal-key": key }, cache: "no-store" });
     if (!signal.aborted && response.status === 401) {
       sessionStorage.removeItem(sessionName);
+      clearNavigation();
       setKey(""); setPolicy(undefined); setReport(undefined); setGateway(undefined); setLatest([]);
       setError("Your session expired.");
     }
@@ -64,7 +64,7 @@ function App() {
   useEffect(() => { if (launchCode) signIn(); }, []);
   async function signOut() {
     try { await fetch("/api/v1/logout", { method: "POST", headers: { "x-tracelocal-key": key } }); }
-    finally { sessionStorage.removeItem(sessionName); location.replace(location.pathname); }
+    finally { sessionStorage.removeItem(sessionName); clearNavigation(); location.replace(location.pathname); }
   }
   useEffect(() => {
     if (!key) return;
@@ -93,7 +93,11 @@ function App() {
     return () => { stop(); document.removeEventListener("visibilitychange", visibility); };
   }, [key, page, view, drill, retry]);
   function go(next: Page, where?: Drill) {
-    setPage(next); setDrill(where); setError(""); scrollTo(0, 0);
+    navigate(next, where); setError("");
+  }
+  function explore(labels: Release, source = "") {
+    clearRunFilters();
+    setLabels(labels); setSource(source); go("Runs");
   }
   const connect = () => { setTab("Agents"); go("Connect"); };
   if (connecting || !key) return <><header><b><img src={icon} alt="" />TraceLocal</b></header>
@@ -116,7 +120,7 @@ function App() {
     {error && page !== "Runs" && <p role="alert" className="error">{error}</p>}
     {!policy ? <p role="status" className="connecting">{error || "Loading…"}</p>
     : page === "Runs" ? <Runs key={drill ? `page ${drill.page}` : "runs"} session={key} policy={policy} catalog={catalog} read={read} drill={drill} setDrill={setDrill}
-      back={() => go("Analytics")} labels={labels} setLabels={setLabels} source={source} setSource={setSource} seen={setLatest} setup={connect} />
+      back={() => history.back()} labels={labels} setLabels={setLabels} source={source} setSource={setSource} seen={setLatest} setup={connect} />
     : page === "Analytics" ? <Analytics catalog={catalog} report={report} view={view} sources={sources} error={error}
       retry={() => { setError(""); setRetry(n => n + 1); }}
       explore={selection => go("Runs", { page: 0, step: "", source: view.source, failed: view.failed, agent: view.agent, labels: view.labels, ...selection })}
@@ -125,12 +129,12 @@ function App() {
       <div className="tabs">{["Agents", "Coding assistants", "Local models"].map(name => <button key={name} aria-pressed={tab === name} onClick={() => setTab(name)}>{name}</button>)}</div>
       {tab === "Agents" ? <article><AgentSetup session={key} /></article>
         : tab === "Coding assistants" ? <Integrations catalog={catalog} activity={activity} localKey={key} policy={policy} />
-        : gateway && <Gateway data={gateway} localKey={key} explore={provider => { setLabels(unfiltered); setSource(provider); go("Runs"); }} />}
+        : gateway && <Gateway data={gateway} localKey={key} explore={provider => explore(unfiltered, provider)} />}
     </main>
     : <main className="page"><h1>Settings</h1>
       <article><h2>Messages</h2><MessageSettings session={key} policy={policy} agents={latest} connect={connect} changed={() => setRetry(n => n + 1)} /></article>
       <article><h2>Storage</h2><p>Everything stays on this Mac. Each trace is deleted {policy.days} days after its last new step arrives. Messages expire after 24 hours.</p></article>
-      <Projects catalog={catalog} session={key} refresh={() => setRetry(n => n + 1)} explore={r => { setLabels(r); setSource(""); go("Runs"); }} />
+      <Projects catalog={catalog} session={key} refresh={() => setRetry(n => n + 1)} explore={explore} />
       <article><h2>Session</h2><button className="cta" onClick={signOut}>Sign out</button></article>
     </main>}
   </>;

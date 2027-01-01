@@ -28,6 +28,8 @@ If the collector is already running, the app connects to it instead of starting 
 
 **Runs** lists the latest 100 conversations and single runs, from the latest 2,000 traces. Each message to an agent is one trace. To group them into one conversation, send the same random UUID as `session_id` in the SDK, or as `gen_ai.conversation.id` or `session.id` in OpenTelemetry. Other IDs are ignored.
 
+Refreshing keeps your page, filters, search and selected run in this tab. Browser Back and Forward move between pages. Filters and recent analytics drill-downs stay in tab storage, not in the URL. Signing out clears this navigation state. On narrow screens, **All runs** returns to the row you opened.
+
 - **Conversation** shows each question and answer, with the steps folded between them.
 - **Timeline** shows every step on one time scale, leaving out the time between turns. Routine internal steps are hidden until you choose to show them.
 - **Graph** merges repeated calls with the same name, kind and caller into one box. Lines show what called what, not the order.
@@ -187,6 +189,8 @@ Send the read key as `x-tracelocal-key`. Times are Unix microseconds.
 The run, trace and analytics endpoints also accept `project`, `environment` and `version`.
 
 ## Development
+
+`src/api.rs` connects protected HTTP routes to handlers. `src/storage.rs` manages SQLite and returns typed query results. Schema upgrades run inside the startup transaction. Append new SQL files to `src/storage/migrations/` and register them at the end of `SCRIPTS` in `src/storage/migrations.rs`; the script count is the schema version.
 
 ```sh
 uv pip install -e './sdk/python[test]' playwright

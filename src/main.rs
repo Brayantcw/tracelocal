@@ -1,5 +1,6 @@
 mod access;
 mod analytics;
+mod api;
 mod content;
 mod gateway;
 mod graph;
@@ -267,94 +268,61 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         drain.clone(),
         cache.clone(),
     ));
-    let app = Router::new()
-        .route("/api/v1/access", get(access::policy))
-        .route(
-            "/api/v1/access/{scope}",
-            post(access::credential).delete(access::rotate),
-        )
-        .route("/api/v1/logout", post(access::logout))
-        .with_state(access.clone())
-        .route("/v1/traces", post(ingest::http))
-        .route("/api/v1/demo", post(ingest::demo))
-        .with_state(collector.clone())
-        .route("/api/v1/traces", get(storage::recent))
-        .route("/api/v1/compare", get(projects::compare))
-        .route(
-            "/api/v1/projects",
-            get(projects::list).post(projects::register),
-        )
-        .layer(axum::Extension(collector.catalog.clone()))
-        .route("/api/v1/analytics", get(analytics::report))
-        .route("/api/v1/analytics/traces", get(analytics::traces))
-        .layer(axum::Extension(cache))
-        .route("/api/v1/runs", get(runs::list))
-        .route(
-            "/api/v1/messages",
-            post(runs::set_capture).delete(runs::delete_messages),
-        )
-        .route("/api/v1/error-type-only", post(runs::set_error_type_only))
-        .layer(axum::Extension(runs::Settings {
-            access: access.clone(),
-            enabled: capture,
-            error_type_only,
-        }))
-        .route("/api/v1/sessions/{id}", get(storage::turns))
-        .route("/api/v1/sessions/{id}/steps", get(storage::steps))
-        .route("/api/v1/sessions/{id}/history", get(storage::history))
-        .route("/api/v1/integrations", get(storage::integrations))
-        .route("/api/v1/gateway", get(storage::gateway))
-        .layer(axum::Extension(gateway_port))
-        .route("/api/v1/traces/{id}", get(storage::detail))
-        .with_state(db.clone())
-        .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
-        .route_layer(middleware::from_fn(move |r: Request, next: Next| {
-            let authorized = {
-                let mut auth = http_access.lock().unwrap();
-                let key = access::supplied(r.headers());
-                let path = r.uri().path();
-                if path == "/v1/traces" {
-                    let capture = r
-                        .headers()
-                        .get("x-tracelocal-capture")
-                        .is_some_and(|v| v == "redacted");
-                    auth.allows(if capture { "capture" } else { "ingest" }, key)
-                } else {
-                    auth.dashboard(key)
-                        || (r.method() == axum::http::Method::GET && auth.allows("read", key))
-                }
-            };
-            async move {
-                if !authorized {
-                    return Err(StatusCode::UNAUTHORIZED);
-                }
-                let mut response = next.run(r).await;
-                response.headers_mut().insert(
-                    "cache-control",
-                    axum::http::HeaderValue::from_static("no-store"),
-                );
-                Ok(response)
+    let app = api::routes(
+        db.clone(),
+        access.clone(),
+        collector.clone(),
+        cache,
+        gateway_port,
+    )
+    .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
+    .route_layer(middleware::from_fn(move |r: Request, next: Next| {
+        let authorized = {
+            let mut auth = http_access.lock().unwrap();
+            let key = access::supplied(r.headers());
+            let path = r.uri().path();
+            if path == "/v1/traces" {
+                let capture = r
+                    .headers()
+                    .get("x-tracelocal-capture")
+                    .is_some_and(|v| v == "redacted");
+                auth.allows(if capture { "capture" } else { "ingest" }, key)
+            } else {
+                auth.dashboard(key)
+                    || (r.method() == axum::http::Method::GET && auth.allows("read", key))
             }
-        }))
-        .route(
-            "/api/v1/login",
-            post(access::login).with_state(access.clone()),
-        )
-        .route(
-            "/api/v1/launch",
-            post({
-                let access = access.clone();
-                move |headers: HeaderMap| async move {
-                    let supplied = headers
-                        .get("x-tracelocal-launch")
-                        .ok_or(StatusCode::UNAUTHORIZED)?;
-                    consume_code(&codes, supplied)?;
-                    let token = access.lock().unwrap().issue()?;
-                    Ok::<_, StatusCode>(([("cache-control", "no-store")], token))
-                }
-            }),
-        )
-        .fallback(get(ui));
+        };
+        async move {
+            if !authorized {
+                return Err(StatusCode::UNAUTHORIZED);
+            }
+            let mut response = next.run(r).await;
+            response.headers_mut().insert(
+                "cache-control",
+                axum::http::HeaderValue::from_static("no-store"),
+            );
+            Ok(response)
+        }
+    }))
+    .route(
+        "/api/v1/login",
+        post(access::login).with_state(access.clone()),
+    )
+    .route(
+        "/api/v1/launch",
+        post({
+            let access = access.clone();
+            move |headers: HeaderMap| async move {
+                let supplied = headers
+                    .get("x-tracelocal-launch")
+                    .ok_or(StatusCode::UNAUTHORIZED)?;
+                consume_code(&codes, supplied)?;
+                let token = access.lock().unwrap().issue()?;
+                Ok::<_, StatusCode>(([("cache-control", "no-store")], token))
+            }
+        }),
+    )
+    .fallback(get(ui));
     let grpc = TraceServiceServer::with_interceptor(collector, move |r: tonic::Request<()>| {
         let capture = r
             .metadata()

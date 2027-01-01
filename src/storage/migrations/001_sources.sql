@@ -22,5 +22,3 @@ END;
 CREATE TRIGGER additional_source_span AFTER UPDATE ON trace_sources BEGIN
     UPDATE integration_stats SET received = NEW.received WHERE source = NEW.source;
 END;
-
-PRAGMA user_version = 1;
