@@ -6,7 +6,7 @@ export const unfiltered: Release = {project:"", environment:"", version:""};
 export const tag = (r: Partial<Release>) => r.project ? `${r.project} · ${r.environment} · ${r.version}` : "Unassigned";
 export const labelsQuery = (r: Release) => new URLSearchParams({
   project:r.project, environment:r.environment, version:r.version
-}).toString();
+});
 
 export function ReleaseFilters({catalog, value, change}: {
   catalog: Release[]; value: Release; change: (r:Release) => void;

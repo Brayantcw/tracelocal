@@ -8,4 +8,3 @@ ALTER TABLE traces ADD COLUMN project TEXT;
 ALTER TABLE traces ADD COLUMN environment TEXT;
 ALTER TABLE traces ADD COLUMN version TEXT;
 CREATE INDEX release_traces ON traces(project,environment,version,start DESC);
-PRAGMA user_version=9;

@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { copyText, scopedKey } from "./Access";
 
+const port = location.port || "80";
+const clientPort = port === "4318" ? "" : `port=${port}, `;
 const exporter = `from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.trace import TracerProvider
@@ -18,13 +20,13 @@ const frameworks = {
 from tracelocal import Client
 from tracelocal.langgraph import stream
 
-with Client(names="*", models="*", ${messages ? 'capture="redacted", ' : ""}session_id=uuid.uuid4()) as client:
+with Client(${clientPort}names="*", models="*", ${messages ? 'capture="redacted", ' : ""}session_id=uuid.uuid4()) as client:
     for part in stream(graph, inputs, client=client):
         pass` },
   Python: { otel: false, install: "pip install -e ./sdk/python   # from the TraceLocal folder",
     code: (messages: boolean) => `from tracelocal import Client
 
-with Client(names="*"${messages ? ', capture="redacted"' : ""}) as client:
+with Client(${clientPort}names="*"${messages ? ', capture="redacted"' : ""}) as client:
     @client.trace("lookup", "TOOL")
     def lookup(query): ...
 
@@ -40,7 +42,7 @@ export function AgentSetup({ session, children }: { session: string; children?: 
   const [notice, setNotice] = useState("");
   const { otel, install, code: snippet } = frameworks[framework];
   const code = snippet(messages);
-  const origin = `http://127.0.0.1:${location.port || "80"}`;
+  const origin = `http://127.0.0.1:${port}`;
   const setup = (key: string) => otel
     ? [`export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=${origin}/v1/traces`,
       `export OTEL_EXPORTER_OTLP_TRACES_HEADERS=x-tracelocal-key=${key}${messages ? ",x-tracelocal-capture=redacted" : ""}`,
@@ -51,6 +53,7 @@ export function AgentSetup({ session, children }: { session: string; children?: 
     catch { setNotice("Could not copy. Check your session and try again."); }
   }
   return <>
+    <p>Collector listening at <code>{origin}</code>. Run your agent on this Mac, then check Runs for its first trace.</p>
     <div className="choices">{(Object.keys(frameworks) as Framework[]).map(name =>
       <button key={name} aria-pressed={framework === name} onClick={() => { choose(name); setNotice(""); }}>{name}</button>)}</div>
     <label><input type="checkbox" checked={messages} onChange={e => { include(e.target.checked); setNotice(""); }} />Include messages</label>

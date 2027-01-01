@@ -10,4 +10,3 @@ CREATE TRIGGER group_trace AFTER INSERT ON spans WHEN NEW.session_id IS NOT NULL
     INSERT INTO session_traces VALUES (NEW.trace_id, NEW.session_id, NEW.source)
     ON CONFLICT(trace_id) DO NOTHING;
 END;
-PRAGMA user_version = 3;

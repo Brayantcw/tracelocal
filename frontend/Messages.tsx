@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Policy } from "./Access";
-import type { RunRow } from "./Runs";
+import type { RunRow } from "./runApi";
 
 export function MessageSettings({ session, policy, changed, agents, connect }: {
   session: string; policy: Policy; changed: () => void; agents: RunRow[]; connect: () => void;

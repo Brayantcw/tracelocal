@@ -1,26 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Policy } from "./Access";
 import { AgentSetup } from "./Connect";
-import { Compare, tag, labelsQuery, unfiltered, type Comparison, type Release } from "./Projects";
-import { Debugger, Thread, plural, sources, time, type Session, type Source, type Span, type Trace } from "./Trace";
+import { Compare, tag, unfiltered, type Comparison, type Release } from "./Projects";
+import { Debugger, Thread, plural, sources, time, type Session, type Source, type Trace } from "./Trace";
+import { useTabState } from "./navigation";
+import { loadDetail, loadRuns, single, type Detail, type Drill, type Read, type RunRow } from "./runApi";
 
-export type RunRow = Partial<Release> & {
-  id: string; session_id: string | null; trace_id: string; name: string; question: string | null;
-  source: Source | "other"; start: number; end: number; duration: number; traces: number; count: number;
-  tokens: number; models: number; tools: number; failures: number; failed: boolean;
-  failed_step: string | null; error: string | null; waiting: boolean; messages: boolean;
-};
-export type Drill = { start: number; end: number; page: number; source: string; failed: boolean; agent: string; step: string; reason?: string; labels: Release };
-export type Read = <T>(path: string, signal: AbortSignal) => Promise<T>;
 type Filter = "all" | "waiting" | "failures";
-type Detail = { run: string; trace: string; turns: Trace[]; spans: Span[] };
 
 const nameOf = (r: RunRow) => r.name === "operation" ? "Unnamed run" : r.name;
-const single = (r: RunRow): Trace => ({ trace_id: r.trace_id, name: r.name, start: r.start, end: r.end, failed: r.failures > 0,
-  count: r.count, tokens: r.tokens, source: r.source, session_id: r.session_id ?? undefined,
-  project: r.project, environment: r.environment, version: r.version });
-const plain = (t: Trace): RunRow => ({ ...t, id: t.trace_id, session_id: t.session_id ?? null, question: null, duration: t.end - t.start,
-  traces: 1, models: 0, tools: 0, failures: Number(t.failed), failed: t.failed, failed_step: null, error: null, waiting: false, messages: false });
 
 function when(at: number) {
   const minutes = Math.floor((Date.now() - at / 1000) / 60000);
@@ -48,11 +36,11 @@ export function Runs({ session, policy, catalog, read, drill, setDrill, back, la
 }) {
   const [runs, setRuns] = useState<RunRow[]>();
   const [more, setMore] = useState(false);
-  const [text, setText] = useState("");
-  const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<Filter>("all");
-  const [agent, setAgent] = useState("");
-  const [selected, select] = useState("");
+  const [text, setText] = useTabState(drill ? null : "search", "");
+  const [query, setQuery] = useState(text.trim());
+  const [filter, setFilter] = useTabState<Filter>(drill ? null : "status", "all");
+  const [agent, setAgent] = useTabState(drill ? null : "agent", "");
+  const [selected, select] = useTabState(drill ? null : "selected", "");
   const [turn, setTurn] = useState({ trace: "", span: "" });
   const [open, setOpen] = useState(false);
   const [detail, setDetail] = useState<Detail>();
@@ -61,9 +49,11 @@ export function Runs({ session, policy, catalog, read, drill, setDrill, back, la
   const [baseline, pin] = useState<Trace>();
   const [comparison, compare] = useState<Comparison>();
   const panel = useRef<HTMLElement>(null);
+  const listPanel = useRef<HTMLElement>(null);
+  const rowTop = useRef<number | undefined>(undefined);
   useEffect(() => { const timer = setTimeout(() => setQuery(text.trim()), 250); return () => clearTimeout(timer); }, [text]);
 
-  const inScope = (r: RunRow) => (!agent || nameOf(r) === agent) && (!source || r.source === source);
+  const inScope = (r: RunRow) => !!drill || ((!agent || nameOf(r) === agent) && (!source || r.source === source));
   const matches = (r: RunRow) => filter === "all" || (filter === "waiting" ? r.waiting : r.failures > 0);
   function changeRelease(next: Release) {
     setLabels(next);
@@ -82,16 +72,10 @@ export function Runs({ session, policy, catalog, read, drill, setDrill, back, la
       controller = new AbortController();
       const signal = controller.signal;
       try {
-        let list: RunRow[];
-        if (drill) {
-          const found = await read<{ traces: Trace[]; more: boolean }>(`analytics/traces?start=${drill.start}&end=${drill.end}&source=${drill.source}&failed=${drill.failed}&agent=${encodeURIComponent(drill.agent)}&step=${encodeURIComponent(drill.step)}${drill.reason === undefined ? "" : `&reason=${encodeURIComponent(drill.reason)}`}&page=${drill.page}&${labelsQuery(drill.labels)}`, signal);
-          list = found.traces.map(plain);
-          setMore(found.more);
-        } else {
-          list = await read<RunRow[]>(`runs?q=${encodeURIComponent(query)}&${labelsQuery(labels)}`, signal);
-          if (!query) seen(list);
-        }
+        const { list, more } = await loadRuns(read, signal, query, labels, drill);
         if (signal.aborted) return;
+        if (!drill && !query) seen(list);
+        setMore(more);
         setRuns(list);
         setOffline(false);
         const visible = list.filter(inScope).filter(matches);
@@ -104,21 +88,11 @@ export function Runs({ session, policy, catalog, read, drill, setDrill, back, la
         }
         const next = JSON.stringify([run, turn.trace]);
         if (run && (next !== version || Date.now() >= expiry)) {
-          const sessionPath = (suffix = "") => `sessions/${run.session_id}${suffix}?${labelsQuery(labels)}`;
-          const turns = run.session_id && run.traces > 1 ? (await read<Trace[]>(sessionPath(), signal)).reverse() : [single(run)];
-          let spans: Span[];
-          if (run.traces > 1 && !turn.trace) {
-            const [steps, kept] = await Promise.all([read<Span[]>(sessionPath("/steps"), signal), read<Span[]>(sessionPath("/history"), signal)]);
-            const messages = new Map(kept.map(s => [s.trace_id + s.id, s]));
-            spans = steps.map(s => messages.get(s.trace_id + s.id) ?? s).reverse();
-          } else spans = await read<Span[]>(`traces/${turn.trace || run.trace_id}`, signal);
-          expiry = Infinity;
-          for (const span of spans) if (span.content) {
-            expiry = Math.min(expiry, span.expires! * 1000);
-            span.content = JSON.parse(span.content as unknown as string);
-          }
+          const loaded = await loadDetail(read, signal, run, turn.trace, labels);
+          if (signal.aborted) return;
+          expiry = loaded.expiry;
           version = next;
-          if (!signal.aborted) setDetail({ run: run.id, trace: turn.trace, turns, spans });
+          setDetail(loaded);
         }
       } catch {
         if (!signal.aborted) setOffline(true);
@@ -141,9 +115,20 @@ export function Runs({ session, policy, catalog, read, drill, setDrill, back, la
   const ready = run && detail?.run === selected && detail.trace === turn.trace ? detail : undefined;
   const trace = run && ready && (ready.turns.find(t => t.trace_id === (turn.trace || run.trace_id)) ?? ready.turns.at(-1));
 
-  function show(id: string) {
+  function show(id: string, row?: HTMLButtonElement) {
+    rowTop.current = row?.getBoundingClientRect().top;
     select(id); setTurn({ trace: "", span: "" }); setOpen(true); setNotice("");
     requestAnimationFrame(() => { if (matchMedia("(max-width: 900px)").matches) { scrollTo(0, 0); panel.current?.focus(); } });
+  }
+  function returnToList() {
+    setOpen(false);
+    requestAnimationFrame(() => {
+      const row = listPanel.current?.querySelector<HTMLButtonElement>(".run[aria-pressed=true]");
+      if (!row) return;
+      row.focus({ preventScroll: true });
+      if (rowTop.current !== undefined) scrollBy(0, row.getBoundingClientRect().top - rowTop.current);
+      else row.scrollIntoView({ block: "nearest" });
+    });
   }
   async function sample() {
     setNotice("");
@@ -195,12 +180,12 @@ export function Runs({ session, policy, catalog, read, drill, setDrill, back, la
       <small role="status">{notice}</small>
     </div>}
     <div className="split">
-      <section className="list" aria-label="Runs">
+      <section className="list" ref={listPanel} aria-label="Runs">
         {shown.map(r => {
           const label = day(r.end);
           const head = label !== heading && <h3>{heading = label}</h3>;
           return <div key={r.id}>{head}
-            <button className="run" aria-pressed={r.id === selected} onClick={() => show(r.id)}>
+            <button className="run" aria-pressed={r.id === selected} onClick={e => show(r.id, e.currentTarget)}>
               <span className={`state ${r.waiting ? "wait" : r.failures ? "bad" : "good"}`} title={r.waiting ? "Waiting for a reply" : r.failures ? "Had a failure" : "Finished"}>{r.waiting ? "Ⅱ" : r.failures ? "!" : "✓"}</span>
               <strong>{r.question ?? nameOf(r)}</strong><span className="took">{time(r.duration)}</span>
               <small>{summary(r)}</small><small className="took">{r.traces > 1 && `${r.traces} turns · `}{when(r.end)}</small>
@@ -210,7 +195,7 @@ export function Runs({ session, policy, catalog, read, drill, setDrill, back, la
         {runs.length >= 100 && !drill && <p>Showing the latest 100. Search to find older runs.</p>}
       </section>
       <section className="detail" ref={panel} tabIndex={-1} aria-label="Run details">
-        <button className="cta back" onClick={() => setOpen(false)}>← All runs</button>
+        <button className="cta back" onClick={returnToList}>← All runs</button>
         {!run || !shown.length ? null
           // The session stays mounted while a turn is open, so going back restores its tab and graph position.
           : run.traces > 1 ? <Thread key={run.id} setup={setup} turns={detail?.run === run.id ? detail.turns : []} spans={ready?.spans ?? []}
