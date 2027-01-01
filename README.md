@@ -10,42 +10,36 @@
   <img alt="Python 3.11 or newer" src="https://img.shields.io/badge/Python%20SDK-3.11%2B-7E57C2?labelColor=10233B">
 </p>
 
-**TraceLocal** shows what your agent did: which tools and models it called, what ran in parallel, where it failed, and what changed between two versions. One Rust executable collects OpenTelemetry traces and serves the dashboard. Traces live in SQLite on your machine, with no Docker, hosted account or model needed to try it.
+**TraceLocal** shows what your agent did: which tools and models it called, what ran in parallel, where it failed, and what changed between two versions. Traces live in SQLite on your machine, with no Docker, hosted account or model needed to try it.
+
+- **Works with** Google ADK, LangGraph, LangChain, Claude Code, Copilot CLI, plain Python, and other OpenTelemetry exporters.
+- **Runs as** a macOS app, or as one Rust executable with a browser dashboard.
+- **Private by default:** it stores timing, status and token counts, not your prompts.
 
 <p align="center"><img src="assets/demo.gif" alt="Opening a trace, seeing two lookups overlap, then comparing a failed run with its successful retry" width="900"></p>
 
-[Quickstart](#quickstart) · [Examples](#python-examples) · [Connect your agent](#connect-your-own-agent) · [Full guide](GUIDE.md) · [Roadmap](ROADMAP.md)
-
-## Small enough to leave running
-
-Measured on an Apple M4 Pro, with 10 spans per trace:
-
-| | Empty | 100,000 spans | 1,000,000 spans |
-|---|---:|---:|---:|
-| Memory | **11 MB** | 25 MB | **30 MB** |
-| Disk | | 24 MB | about 200 MB |
-| List the latest 100 traces | | 0.4 ms | **0.5 ms** |
-| Open one trace | | 0.1 ms | **0.1 ms** |
-| 24-hour analytics, after new data | | 86 ms | 1.2 s |
-| 24-hour analytics, cached | | 0.2 ms | 0.2 ms |
-
-The executable is 10 MB, starts in about 6 ms and uses no measurable CPU when idle. It stores a burst of 100,000 spans at about **270,000 spans per second**. The Python SDK adds about **24 µs per span** to your agent.
-
-<details>
-<summary>How this was measured, and what it doesn't show</summary>
-
-- macOS 26.6, a release build, synthetic metadata-only spans, and a new database for each run. Everything ran on one machine. Read times are medians of 8 to 20 requests to the API and don't include drawing the page.
-- These are short bursts, not sustained load. Writing slows as the database grows: going from 100,000 to 1,000,000 spans ran at about 136,000 spans per second.
-- Analytics are recomputed over every trace in the range after new data arrives, so that time grows with your history. The result is then cached for up to 30 seconds.
-- Memory was sampled ten times a second with `ps`, with no dashboard open. The start time is the median of ten starts, with the executable already in the system's file cache.
-- The SDK figure is a tight loop of 20,000 model spans, including time spent waiting for its queue. None were dropped.
-- To repeat it, use [`tests/footprint.py`](tests/footprint.py), [`tests/throughput.py`](tests/throughput.py) and [`tests/sdk_burst.py`](tests/sdk_burst.py). They use temporary databases, never your traces.
-
-</details>
+[Quickstart](#quickstart) · [Examples](#python-examples) · [ADK and LangGraph](#trace-google-adk-and-langgraph-agents) · [Connect your agent](#connect-your-own-agent) · [Limits](#current-limits) · [Full guide](GUIDE.md) · [Roadmap](ROADMAP.md)
 
 ## Quickstart
 
-On macOS, install stable Rust (edition 2024) and Node.js 22.12+ with npm. From the repository root, build the dashboard **before** the executable:
+You need stable Rust (edition 2024) and Node.js 22.12+ with npm. Run the commands from the repository root.
+
+### macOS app (preview)
+
+This also needs the Xcode Command Line Tools.
+
+```sh
+npm --prefix frontend ci
+npm --prefix desktop ci
+npm --prefix desktop run build
+open desktop/src-tauri/target/release/bundle/macos/TraceLocal.app
+```
+
+The app includes the dashboard and the collector, so you can move it to Applications. Closing the window keeps collecting; **Quit TraceLocal** in the menu bar stops it. See the [desktop guide](GUIDE.md#macos-desktop-preview).
+
+### Browser
+
+Build the dashboard **before** the executable:
 
 ```sh
 npm --prefix frontend ci
@@ -54,9 +48,11 @@ cargo build --release --locked
 ./TraceLocal.command
 ```
 
-The launcher opens a signed-in browser tab. Choose **Sessions → Create demo session** to write two synthetic calculator traces, select one, then open **Execution** to see how long each operation took. No Python setup is needed.
+The launcher opens a signed-in browser tab. Keep the terminal open, and press Ctrl+C to stop the server. To reopen a closed tab, double-click `TraceLocal.command` in Finder. To run the binary directly, see [manual launch](GUIDE.md#run-the-demo-without-the-launcher).
 
-Keep the terminal open. Press Ctrl+C to stop the server. To reopen a closed tab, double-click `TraceLocal.command` in Finder. To run the binary directly, see [manual launch](GUIDE.md#run-the-demo-without-the-launcher).
+### See your first trace
+
+Choose **Sessions → Create demo session** to write two synthetic calculator traces, select one, then open **Execution** to see how long each operation took. No Python setup is needed.
 
 ## Python examples
 
@@ -81,8 +77,28 @@ By default the server generates new keys on restart. If exports stop working, co
 | [`conversation.py`](examples/conversation.py) | [Redacted messages](#read-the-conversation-if-you-choose-to) | Redacted capture turned on |
 | [`booking.py`](examples/booking.py) | [A session](#follow-a-whole-conversation), [where it paused](#see-where-an-agent-paused) and [two versions of it](#compare-two-versions) | [Ollama and Qwen](GUIDE.md#local-langgraph-booking-agent) |
 | [`gateway.py`](examples/gateway.py) | [Tracing without the SDK](#trace-local-models-without-an-sdk) | Ollama or LM Studio |
+| [`agents/`](examples/agents/README.md) | [Google ADK and LangGraph agents](#trace-google-adk-and-langgraph-agents) | Ollama and Qwen for two of the four |
 
 The first four simulate their tools and models. The booking agent and the gateway call a real local model. Every image below comes from the real dashboard.
+
+### Trace Google ADK and LangGraph agents
+
+Four small agents adapted from the public samples of each framework:
+
+```sh
+uv pip install -e './sdk/python[langgraph]' -r examples/agents/requirements.txt
+.venv/bin/python examples/agents/adk_workflow.py         # parallel steps and a retry
+.venv/bin/python examples/agents/langgraph_approval.py   # a pause for approval
+ollama pull qwen2.5:0.5b
+.venv/bin/python examples/agents/adk_tools.py            # two tools in parallel
+.venv/bin/python examples/agents/langgraph_react.py      # a model and tool loop
+```
+
+Each run appears in **Explorer** within two seconds. This is `adk_tools.py`: the model asks for two cities, the lookups overlap, and a second model call writes the answer.
+
+<p align="center"><img src="assets/adk-tools.png" alt="An ADK agent: a model call, two overlapping get_weather calls, and a second model call" width="620"></p>
+
+The [walkthrough](examples/agents/README.md) explains what to look for in each trace, and how to connect an ADK agent of your own.
 
 ### See what ran in parallel
 
@@ -186,6 +202,34 @@ Open **research → Conversation**, then the folded `lookup` step. The example s
 
 <p align="center"><img src="assets/analytics.png" alt="Trace volume, p95 latency and token usage by hour. Failures and latency rise together for two hours" width="820"></p>
 
+## Small enough to leave running
+
+Measured on an Apple M4 Pro, with 10 spans per trace:
+
+| | Empty | 100,000 spans | 1,000,000 spans |
+|---|---:|---:|---:|
+| Memory | **11 MB** | 25 MB | **30 MB** |
+| Disk | | 24 MB | about 200 MB |
+| List the latest 100 traces | | 0.4 ms | **0.5 ms** |
+| Open one trace | | 0.1 ms | **0.1 ms** |
+| 24-hour analytics, after new data | | 86 ms | 1.2 s |
+| 24-hour analytics, cached | | 0.2 ms | 0.2 ms |
+
+The executable is 10 MB, starts in about 6 ms and uses no measurable CPU when idle. It stores a burst of 100,000 spans at about **270,000 spans per second**. The Python SDK adds about **24 µs per span** to your agent.
+
+<details>
+<summary>How this was measured, and what it doesn't show</summary>
+
+- macOS 26.6, a release build, synthetic metadata-only spans, and a new database for each run. Everything ran on one machine. Read times are medians of 8 to 20 requests to the API and don't include drawing the page.
+- The test uses sequential trace IDs. Random IDs, which real agents use, were stored at about 70,000 to 90,000 spans per second and took about 220 to 290 bytes per span, depending on whether the traces belong to sessions.
+- These are short bursts, not sustained load. Writing slows as the database grows: going from 100,000 to 1,000,000 spans ran at about 136,000 spans per second.
+- Analytics are recomputed over every trace in the range after new data arrives, so that time grows with your history. The result is then cached for up to 30 seconds.
+- Memory was sampled ten times a second with `ps`, with no dashboard open. The start time is the median of ten starts, with the executable already in the system's file cache.
+- The SDK figure is a tight loop of 20,000 model spans, including time spent waiting for its queue. None were dropped.
+- To repeat it, use [`tests/footprint.py`](tests/footprint.py), [`tests/throughput.py`](tests/throughput.py) and [`tests/sdk_burst.py`](tests/sdk_burst.py). They use temporary databases, never your traces.
+
+</details>
+
 ## Connect your own agent
 
 ```python
@@ -206,11 +250,12 @@ with Client(names=["research", "lookup", "summarize"]) as client:
     research("What changed?")
 ```
 
-Names must also be on the server's `--allow-names` list. Others are shown as `operation`, so a name can't leak anything by accident. The launcher allows the names used in the examples.
+Names must also be on the server's `--allow-names` list. Others are shown as `operation`, so a name can't leak anything by accident. The app and the launcher allow the names used in the examples. To add yours, edit [`desktop/collector.args`](desktop/collector.args), then restart the launcher or rebuild the app.
 
 | You have | Use |
 |---|---|
 | Python code | The SDK above, for functions and coroutines |
+| Google ADK | [Its own OpenTelemetry spans](examples/agents/README.md) |
 | LangChain | [Callbacks](GUIDE.md#langchain-callbacks) |
 | LangGraph | [The event adapter](GUIDE.md#langgraph-event-debugger), with checkpoints and interrupts |
 | Copilot CLI or Claude Code | [A launch command](GUIDE.md#github-copilot-cli-and-claude-code) from **Integrations** |
@@ -227,6 +272,17 @@ Label releases with [projects and versions](GUIDE.md#projects-environments-and-a
 - **Not encrypted.** TraceLocal doesn't encrypt SQLite, so use disk encryption. Tracing locally doesn't change where your model runs, either.
 
 See [access, capture and retention](GUIDE.md#access-capture-and-retention) for key rotation, Keychain support and storage settings.
+
+## Current limits
+
+- **Names need approval.** Steps from a new agent appear as `operation` until you allow their names.
+- **Keys change on restart.** Copy the ingestion key again after restarting the app or the launcher. The launcher's `--keychain` option keeps the same key.
+- **Google ADK:** workflow steps are under **Show internal spans**, messages aren't captured, and ADK's legacy telemetry format counts tokens twice.
+- **Failures** show which step failed, but not the error message.
+- **Session IDs** must be UUIDs. Others are ignored.
+- **Disk space** is reused after old traces expire, but the database file doesn't shrink.
+
+The [roadmap](ROADMAP.md) lists what is planned.
 
 ## Develop
 
