@@ -60,9 +60,17 @@ export function Runs({ session, policy, catalog, read, drill, setDrill, back, la
   const [notice, setNotice] = useState("");
   const [baseline, pin] = useState<Trace>();
   const [comparison, compare] = useState<Comparison>();
-  const last = useRef<RunRow>(undefined);
   const panel = useRef<HTMLElement>(null);
   useEffect(() => { const timer = setTimeout(() => setQuery(text.trim()), 250); return () => clearTimeout(timer); }, [text]);
+
+  const inScope = (r: RunRow) => (!agent || nameOf(r) === agent) && (!source || r.source === source);
+  const matches = (r: RunRow) => filter === "all" || (filter === "waiting" ? r.waiting : r.failures > 0);
+  function changeRelease(next: Release) {
+    setLabels(next);
+    setRuns(undefined);
+    setDetail(undefined);
+    setTurn({ trace: "", span: "" });
+  }
 
   useEffect(() => {
     let controller: AbortController | undefined;
@@ -83,18 +91,24 @@ export function Runs({ session, policy, catalog, read, drill, setDrill, back, la
           list = await read<RunRow[]>(`runs?q=${encodeURIComponent(query)}&${labelsQuery(labels)}`, signal);
           if (!query) seen(list);
         }
+        if (signal.aborted) return;
         setRuns(list);
         setOffline(false);
-        // Stay on the run being read, even when newer ones arrive or it leaves the list.
-        const run = list.find(r => r.id === selected) ?? (!query && last.current?.id === selected ? last.current : undefined);
-        if (run) last.current = run;
-        else if (list[0]) { select(list[0].id); setTurn({ trace: "", span: "" }); }
+        const visible = list.filter(inScope).filter(matches);
+        const run = visible.find(r => r.id === selected);
+        if (!run && selected !== (visible[0]?.id ?? "")) {
+          select(visible[0]?.id ?? "");
+          setTurn({ trace: "", span: "" });
+          setDetail(undefined);
+          if (!visible.length) setOpen(false);
+        }
         const next = JSON.stringify([run, turn.trace]);
         if (run && (next !== version || Date.now() >= expiry)) {
-          const turns = run.session_id && run.traces > 1 ? (await read<Trace[]>(`sessions/${run.session_id}`, signal)).reverse() : [single(run)];
+          const sessionPath = (suffix = "") => `sessions/${run.session_id}${suffix}?${labelsQuery(labels)}`;
+          const turns = run.session_id && run.traces > 1 ? (await read<Trace[]>(sessionPath(), signal)).reverse() : [single(run)];
           let spans: Span[];
           if (run.traces > 1 && !turn.trace) {
-            const [steps, kept] = await Promise.all([read<Span[]>(`sessions/${run.session_id}/steps`, signal), read<Span[]>(`sessions/${run.session_id}/history`, signal)]);
+            const [steps, kept] = await Promise.all([read<Span[]>(sessionPath("/steps"), signal), read<Span[]>(sessionPath("/history"), signal)]);
             const messages = new Map(kept.map(s => [s.trace_id + s.id, s]));
             spans = steps.map(s => messages.get(s.trace_id + s.id) ?? s).reverse();
           } else spans = await read<Span[]>(`traces/${turn.trace || run.trace_id}`, signal);
@@ -104,7 +118,7 @@ export function Runs({ session, policy, catalog, read, drill, setDrill, back, la
             span.content = JSON.parse(span.content as unknown as string);
           }
           version = next;
-          setDetail({ run: run.id, trace: turn.trace, turns, spans });
+          if (!signal.aborted) setDetail({ run: run.id, trace: turn.trace, turns, spans });
         }
       } catch {
         if (!signal.aborted) setOffline(true);
@@ -116,16 +130,16 @@ export function Runs({ session, policy, catalog, read, drill, setDrill, back, la
     document.addEventListener("visibilitychange", visibility);
     refresh();
     return () => { stop(); document.removeEventListener("visibilitychange", visibility); };
-  }, [selected, turn.trace, query, labels, drill, policy.capture]);
+  }, [selected, turn.trace, query, labels, drill, policy.capture, agent, source, filter]);
 
   const agents = useMemo(() => [...new Set((runs ?? []).map(nameOf))].sort(), [runs]);
-  const scoped = (runs ?? []).filter(r => (!agent || nameOf(r) === agent) && (!source || r.source === source));
+  const scoped = (runs ?? []).filter(inScope);
   const waiting = scoped.filter(r => r.waiting).length;
   const failures = scoped.filter(r => r.failures > 0).length;
-  const shown = scoped.filter(r => filter === "all" || (filter === "waiting" ? r.waiting : r.failures > 0));
-  const run = runs?.find(r => r.id === selected) ?? (last.current?.id === selected ? last.current : undefined);
-  const ready = detail && detail.run === selected && detail.trace === turn.trace ? detail : undefined;
-  const trace = ready && (ready.turns.find(t => t.trace_id === (turn.trace || run?.trace_id)) ?? ready.turns.at(-1));
+  const shown = scoped.filter(matches);
+  const run = shown.find(r => r.id === selected);
+  const ready = run && detail?.run === selected && detail.trace === turn.trace ? detail : undefined;
+  const trace = run && ready && (ready.turns.find(t => t.trace_id === (turn.trace || run.trace_id)) ?? ready.turns.at(-1));
 
   function show(id: string) {
     select(id); setTurn({ trace: "", span: "" }); setOpen(true); setNotice("");
@@ -150,8 +164,8 @@ export function Runs({ session, policy, catalog, read, drill, setDrill, back, la
     <AgentSetup session={session}><button className="cta" onClick={sample}>Try a sample run</button></AgentSetup>
     <p className="listening">{!offline && <><span className="dot on" />Listening on port {location.port}. Waiting for your first run…</>} {notice}</p>
   </article></main>;
-  const actions = trace && <>
-    {run!.traces > 1 && turn.trace && <button onClick={() => setTurn({ trace: "", span: "" })}>Whole session</button>}
+  const actions = run && trace && <>
+    {run.traces > 1 && turn.trace && <button onClick={() => setTurn({ trace: "", span: "" })}>Whole session</button>}
     {!baseline ? <button onClick={() => pin(trace)}>Compare…</button> : baseline.trace_id === trace.trace_id
       ? <button onClick={() => pin(undefined)}>Cancel compare</button> : <button onClick={() => compareWith(trace)}>Compare with {baseline.name}</button>}
   </>;
@@ -174,7 +188,7 @@ export function Runs({ session, policy, catalog, read, drill, setDrill, back, la
       {(waiting > 0 || filter === "waiting") && <button className="wait" aria-pressed={filter === "waiting"} onClick={() => setFilter("waiting")}>{waiting} waiting for a reply</button>}
       {(failures > 0 || filter === "failures") && <button className="bad" aria-pressed={filter === "failures"} onClick={() => setFilter("failures")}>{failures} with failures</button>}
       <select aria-label="Agent" value={agent} onChange={e => setAgent(e.target.value)}><option value="">All agents</option>{agents.map(a => <option key={a}>{a}</option>)}</select>
-      <select aria-label="Project" value={labels.project ? tag(labels) : ""} onChange={e => setLabels(catalog.find(r => tag(r) === e.target.value) ?? unfiltered)}>
+      <select aria-label="Project" value={labels.project ? tag(labels) : ""} onChange={e => changeRelease(catalog.find(r => tag(r) === e.target.value) ?? unfiltered)}>
         <option value="">Any project</option>{catalog.map(r => <option key={tag(r)}>{tag(r)}</option>)}</select>
       {source && <button onClick={() => setSource("")}>{sources[source as Source] ?? source} ✕</button>}
       {baseline && <small>Choose a run to compare with <strong>{baseline.name}</strong></small>}
@@ -192,7 +206,7 @@ export function Runs({ session, policy, catalog, read, drill, setDrill, back, la
               <small>{summary(r)}</small><small className="took">{r.traces > 1 && `${r.traces} turns · `}{when(r.end)}</small>
             </button></div>;
         })}
-        {!shown.length && <p>{query ? "No matches in the latest 2,000 traces." : "No runs match these filters."} <button className="link" onClick={() => { setText(""); setFilter("all"); setAgent(""); setSource(""); setLabels(unfiltered); }}>Clear filters</button></p>}
+        {!shown.length && <p>{query ? "No matches in the latest 2,000 traces." : "No runs match these filters."} <button className="link" onClick={() => { setText(""); setFilter("all"); setAgent(""); setSource(""); if (labels.project) changeRelease(unfiltered); }}>Clear filters</button></p>}
         {runs.length >= 100 && !drill && <p>Showing the latest 100. Search to find older runs.</p>}
       </section>
       <section className="detail" ref={panel} tabIndex={-1} aria-label="Run details">

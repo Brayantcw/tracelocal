@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-export type Policy = { capture: boolean; days: number; keychain: boolean };
+export type Policy = { capture: boolean; error_type_only: boolean; days: number; keychain: boolean };
 const labels = { ingest: "ingestion", capture: "capture", gateway: "gateway", read: "read-only" };
 type Scope = keyof typeof labels;
 

@@ -133,6 +133,7 @@ class Client:
         if failed and error is not None:
             # The message can quote user data, so it needs redacted capture. The type does not.
             reason = type(error).__name__
+            span.attributes.add(key="error.type").value.string_value = reason
             if self.capture == "redacted" and str(error):
                 reason = f"{reason}: {_scrub(str(error))}"
             span.status.message = reason[:300]

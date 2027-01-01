@@ -16,7 +16,7 @@ The **macOS app** runs the collector for you. Closing the window keeps collectin
 | --- | --- |
 | `--gateway-port 4320` | Turns on the [Ollama and LM Studio gateway](#ollama-and-lm-studio-gateway) |
 | `--keychain` | Keeps the ingestion and gateway keys in the macOS Keychain, so they survive restarts |
-| `--retention-days 30` | How long runs are kept (1–3650) |
+| `--retention-days 30` | Days to keep a trace after its last new span arrives (1–3650). Duplicate spans do not extend retention. |
 | `--session-minutes 480` | How long a dashboard sign-in lasts (1–1440) |
 | `--db PATH` | Uses another database. Keep it in a private folder |
 
@@ -165,6 +165,7 @@ Each key does one thing. They are created at startup and change on restart. To s
 ## Privacy and storage
 
 - **Saved by default:** IDs, step, tool and model names, timing, status, failure reasons and token counts. An error message can contain private text.
+- **Settings → Save only error types** skips free-text failure descriptions on new spans. TraceLocal keeps a structured `error.type` or `exception.type` when available, otherwise just the failure status. This preference survives restarts and does not change existing records, message capture or name collection.
 - **Messages** are saved only for agents connected with **Include messages**, up to 16 KiB per step, and deleted after 24 hours. Copying that setup turns saving on. **Settings** turns it off for every agent, or deletes what was saved.
 - **Redaction** hides common keys, emails and phone-like numbers. It is not anonymization: names, code and unusual secrets can remain. An exporter other than the SDK sends the raw text to TraceLocal first. Don't include messages you can't store.
 - **Storage** is an unencrypted SQLite file in your user data folder. Deleting a run or message doesn't securely erase it from disk or backups, and the file doesn't shrink.

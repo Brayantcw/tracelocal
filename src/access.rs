@@ -153,9 +153,15 @@ pub async fn logout(State(access): State<Shared>, headers: HeaderMap) -> StatusC
     StatusCode::NO_CONTENT
 }
 
-pub async fn policy(State(access): State<Shared>) -> Json<serde_json::Value> {
+pub async fn policy(
+    State(access): State<Shared>,
+    axum::Extension(settings): axum::Extension<crate::runs::Settings>,
+) -> Json<serde_json::Value> {
     let auth = access.lock().unwrap();
-    Json(serde_json::json!({"capture": auth.capture, "days": auth.days, "keychain": auth.keychain}))
+    Json(serde_json::json!({
+        "capture": auth.capture, "days": auth.days, "keychain": auth.keychain,
+        "error_type_only": settings.error_type_only.load(std::sync::atomic::Ordering::Relaxed)
+    }))
 }
 
 pub async fn credential(

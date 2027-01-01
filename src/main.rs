@@ -205,7 +205,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let drain = CancellationToken::new();
     let (sender, receiver) = mpsc::channel(32);
     let capture = Arc::new(std::sync::atomic::AtomicBool::new(opts.allow_redacted));
+    let db = storage::open(&path, opts.retention_days).await?;
+    let error_type_only = Arc::new(std::sync::atomic::AtomicBool::new(
+        runs::saved(&db, "error_type_only").await?,
+    ));
     let collector = ingest::Collector {
+        error_type_only: error_type_only.clone(),
         observe: opts.observe_names,
         catalog: projects::Catalog::default(),
         models: Arc::new(opts.allow_models.iter().cloned().collect()),
@@ -241,9 +246,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let gateway_port = gateway
         .as_ref()
         .map(|(listener, _)| listener.local_addr().unwrap().port());
-    let db = storage::open(&path, opts.retention_days).await?;
     collector.catalog.load(&db).await?;
-    if runs::saved_capture(&db).await? {
+    if runs::saved(&db, "capture").await? {
         access.lock().unwrap().set_capture(true);
         capture.store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -289,9 +293,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "/api/v1/messages",
             post(runs::set_capture).delete(runs::delete_messages),
         )
-        .layer(axum::Extension(runs::Capture {
+        .route("/api/v1/error-type-only", post(runs::set_error_type_only))
+        .layer(axum::Extension(runs::Settings {
             access: access.clone(),
             enabled: capture,
+            error_type_only,
         }))
         .route("/api/v1/sessions/{id}", get(storage::turns))
         .route("/api/v1/sessions/{id}/steps", get(storage::steps))

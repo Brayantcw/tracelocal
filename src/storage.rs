@@ -1,6 +1,7 @@
+use crate::projects::Selection;
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
 };
 use serde::Serialize;
@@ -69,7 +70,7 @@ pub async fn open(path: &std::path::Path, days: u32) -> sqlx::Result<SqlitePool>
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&mut *tx)
         .await?;
-    if version > 10 {
+    if version > 11 {
         return Err(sqlx::Error::Protocol(
             "Database requires a newer TraceLocal release".into(),
         ));
@@ -161,6 +162,17 @@ pub async fn open(path: &std::path::Path, days: u32) -> sqlx::Result<SqlitePool>
         .execute(&mut *tx)
         .await?;
     }
+    if version < 11 {
+        sqlx::raw_sql(
+            "CREATE TRIGGER trace_activity AFTER UPDATE OF count ON traces
+             WHEN NEW.count > OLD.count BEGIN
+               UPDATE traces SET received_at=unixepoch() WHERE trace_id=NEW.trace_id;
+             END;
+             PRAGMA user_version=11;",
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
     purge(&mut tx, days).await?;
     tx.commit().await?;
     Ok(db)
@@ -218,6 +230,29 @@ async fn scheduled_cleanup(
             cache.invalidate();
         }
     }
+}
+
+#[tokio::test]
+async fn only_new_spans_refresh_retention() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = open(&directory.path().join("traces.sqlite"), 30)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO spans(trace_id,id,parent,name,kind,start,end,failed,input,output)
+         VALUES ('active','one','','a','agent',1,2,0,0,0), ('retry','one','','a','agent',1,2,0,0,0);
+         UPDATE traces SET received_at=unixepoch()-31*86400;
+         INSERT INTO spans(trace_id,id,parent,name,kind,start,end,failed,input,output)
+         VALUES ('active','two','one','b','tool',1,2,0,0,0), ('retry','one','','a','agent',1,2,0,0,0)
+         ON CONFLICT(trace_id,id) DO NOTHING;",
+    )
+    .execute(&db).await.unwrap();
+    cleanup(&db, 30).await.unwrap();
+    let ids: Vec<String> = sqlx::query_scalar("SELECT trace_id FROM spans")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    assert_eq!(ids, ["active", "active"]);
 }
 
 #[tokio::test]
@@ -476,17 +511,25 @@ pub async fn gateway(
     Ok(Json(serde_json::json!({"port":port,"models":models})))
 }
 
+const SESSION_TURNS: &str = "SELECT traces.*, session_id, source
+    FROM session_traces JOIN traces USING(trace_id)
+    WHERE session_id=?1 AND (?2='' OR project=?2) AND (?3='' OR environment=?3)
+        AND (?4='' OR version=?4)
+    ORDER BY start DESC, trace_id LIMIT 100";
+
 pub async fn history(
     State(db): State<SqlitePool>,
     Path(id): Path<String>,
+    Query(labels): Query<Selection>,
 ) -> Result<Json<Vec<Span>>, StatusCode> {
-    sqlx::query_as(
-        "SELECT spans.* FROM spans JOIN
-        (SELECT trace_id FROM session_traces JOIN traces USING(trace_id)
-         WHERE session_id=? ORDER BY start DESC, trace_id LIMIT 100) USING(trace_id)
+    sqlx::query_as(&format!(
+        "SELECT spans.* FROM spans JOIN ({SESSION_TURNS}) USING(trace_id)
         WHERE expires>unixepoch() ORDER BY spans.start DESC, spans.id LIMIT 200",
-    )
+    ))
     .bind(id)
+    .bind(labels.project)
+    .bind(labels.environment)
+    .bind(labels.version)
     .fetch_all(&db)
     .await
     .map(Json)
@@ -497,16 +540,19 @@ pub async fn history(
 pub async fn steps(
     State(db): State<SqlitePool>,
     Path(id): Path<String>,
+    Query(labels): Query<Selection>,
 ) -> Result<Json<Vec<Span>>, StatusCode> {
-    sqlx::query_as(
+    sqlx::query_as(&format!(
         "SELECT trace_id,id,parent,name,kind,start,end,failed,input,output,source,session_id,graph,gateway,model,usage_mask,error,
         NULL AS content, CASE WHEN expires<=unixepoch() THEN 0 ELSE expires END AS expires
         FROM spans WHERE graph IS NULL AND trace_id IN
-        (SELECT trace_id FROM session_traces JOIN traces USING(trace_id)
-         WHERE session_id=? ORDER BY traces.start DESC, trace_id LIMIT 100)
+        (SELECT trace_id FROM ({SESSION_TURNS}))
         ORDER BY start DESC, id LIMIT 2000",
-    )
+    ))
     .bind(id)
+    .bind(labels.project)
+    .bind(labels.environment)
+    .bind(labels.version)
     .fetch_all(&db)
     .await
     .map(Json)
@@ -516,14 +562,15 @@ pub async fn steps(
 pub async fn turns(
     State(db): State<SqlitePool>,
     Path(id): Path<String>,
+    Query(labels): Query<Selection>,
 ) -> Result<Json<Vec<Trace>>, StatusCode> {
-    sqlx::query_as(
-        "SELECT traces.*, session_id, source FROM session_traces JOIN traces USING(trace_id)
-        WHERE session_id=? ORDER BY start DESC, trace_id LIMIT 100",
-    )
-    .bind(id)
-    .fetch_all(&db)
-    .await
-    .map(Json)
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    sqlx::query_as(SESSION_TURNS)
+        .bind(id)
+        .bind(labels.project)
+        .bind(labels.environment)
+        .bind(labels.version)
+        .fetch_all(&db)
+        .await
+        .map(Json)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
