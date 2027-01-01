@@ -202,7 +202,9 @@ cargo test --locked
 After building the app, run `cargo test --release --locked --manifest-path desktop/src-tauri/Cargo.toml`.
 
 - `tests/screenshots.py` checks the dashboard in Chrome. `tests/booking_demo.py` does the same with a real LangGraph agent and needs the `booking` extra and Qwen.
-- `tests/footprint.py` measures speed, memory and disk use in about 30 seconds.
+- `.venv/bin/python tests/footprint.py` measures the release build at 10,000, 100,000 and 1,000,000 spans. Use `--max-spans 10000` for a quick check. Each synthetic trace has one agent, three tools and six model calls. The benchmark checks trace and model totals after a new write, a cached read and a duplicate export. Compare medians on the same idle machine; timings are not pass/fail thresholds.
 - `tests/captures.py` recreates the images in `assets/`. It also needs ffmpeg.
 
 All of them use temporary databases, never your traces. The icon is `assets/icon.svg`; run `npm --prefix desktop run icon` after changing it.
+
+GitHub Actions runs CI on pull requests and pushes to `main`. The Linux job checks Rust, builds the dashboard, runs the Python and Chrome suites, and checks the 10,000-span workload. The macOS job builds the app, tests the collector lifecycle and checks the bundle signature. Choose **Actions → CI → Run workflow** for the full benchmark. Measurements appear in the run summary.

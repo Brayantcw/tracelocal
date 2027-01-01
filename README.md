@@ -104,14 +104,16 @@ Only if you check **Include messages** when you connect an agent. They are then 
 **How fast is it?**
 On an Apple M4 Pro, with 10 steps per run:
 
-| | 100,000 steps | 1,000,000 steps |
-|---|---:|---:|
-| Open one run | 0.1 ms | 0.2 ms |
-| 24-hour analytics, after new data | 132 ms | 1.7 s |
-| Memory, after opening Analytics | 27 MB | 86 MB |
-| Disk | 24 MB | about 210 MB |
+| | 10,000 steps | 100,000 steps | 1,000,000 steps |
+|---|---:|---:|---:|
+| Open one trace | 0.2 ms | 0.2 ms | 0.2 ms |
+| List the latest 100 runs | 2.4 ms | 3.0 ms | 4.5 ms |
+| 24-hour analytics, after new data | 10.4 ms | 136 ms | 1.55 s |
+| 24-hour analytics, after a duplicate retry | 0.1 ms | 0.1 ms | 0.2 ms |
+| Memory, after opening Analytics | 25 MB | 34 MB | 93 MB |
+| Disk | 3 MB | 24 MB | 209 MB |
 
-These are synthetic steps without messages. Repeat it with [`tests/footprint.py`](tests/footprint.py).
+These are median local API response times, not browser render times. The retry row measures a read while the report is cached. Repeat the synthetic workload without messages using [`tests/footprint.py`](tests/footprint.py).
 
 ## Limits and plans
 

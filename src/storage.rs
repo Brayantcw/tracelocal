@@ -178,7 +178,7 @@ pub async fn open(path: &std::path::Path, days: u32) -> sqlx::Result<SqlitePool>
     Ok(db)
 }
 
-async fn purge(tx: &mut sqlx::SqliteConnection, days: u32) -> sqlx::Result<()> {
+async fn purge(tx: &mut sqlx::SqliteConnection, days: u32) -> sqlx::Result<bool> {
     sqlx::query("UPDATE spans SET content=NULL WHERE expires<=unixepoch() AND content IS NOT NULL")
         .execute(&mut *tx)
         .await?;
@@ -190,26 +190,27 @@ async fn purge(tx: &mut sqlx::SqliteConnection, days: u32) -> sqlx::Result<()> {
         sqlx::query(&format!("DELETE FROM {table} WHERE trace_id IN (SELECT trace_id FROM traces WHERE received_at<=?)"))
             .bind(cutoff).execute(&mut *tx).await?;
     }
-    if sqlx::query("DELETE FROM traces WHERE received_at<=?")
+    let removed = sqlx::query("DELETE FROM traces WHERE received_at<=?")
         .bind(cutoff)
         .execute(&mut *tx)
         .await?
         .rows_affected()
-        > 0
-    {
+        > 0;
+    if removed {
         sqlx::query("DELETE FROM integration_stats")
             .execute(&mut *tx)
             .await?;
         sqlx::query("INSERT INTO integration_stats SELECT source,count(*),max(received) FROM trace_sources GROUP BY source")
             .execute(&mut *tx).await?;
     }
-    Ok(())
+    Ok(removed)
 }
 
-async fn cleanup(db: &SqlitePool, days: u32) -> sqlx::Result<()> {
+async fn cleanup(db: &SqlitePool, days: u32) -> sqlx::Result<bool> {
     let mut tx = db.begin().await?;
-    purge(&mut tx, days).await?;
-    tx.commit().await
+    let removed = purge(&mut tx, days).await?;
+    tx.commit().await?;
+    Ok(removed)
 }
 
 pub async fn expire(db: SqlitePool, days: u32, cache: crate::analytics::Cache) {
@@ -224,10 +225,10 @@ async fn scheduled_cleanup(
 ) {
     loop {
         tokio::time::sleep(interval).await;
-        if cleanup(&db, days).await.is_err() {
-            eprintln!("Retention cleanup failed; retrying in one minute");
-        } else {
-            cache.invalidate();
+        match cleanup(&db, days).await {
+            Ok(true) => cache.invalidate(),
+            Ok(false) => (),
+            Err(_) => eprintln!("Retention cleanup failed; retrying in one minute"),
         }
     }
 }
@@ -247,7 +248,8 @@ async fn only_new_spans_refresh_retention() {
          ON CONFLICT(trace_id,id) DO NOTHING;",
     )
     .execute(&db).await.unwrap();
-    cleanup(&db, 30).await.unwrap();
+    assert!(cleanup(&db, 30).await.unwrap());
+    assert!(!cleanup(&db, 30).await.unwrap());
     let ids: Vec<String> = sqlx::query_scalar("SELECT trace_id FROM spans")
         .fetch_all(&db)
         .await
@@ -338,8 +340,9 @@ pub struct Write {
     pub done: oneshot::Sender<bool>,
 }
 
-async fn commit(db: &SqlitePool, batch: &[Write]) -> sqlx::Result<()> {
+async fn commit(db: &SqlitePool, batch: &[Write]) -> sqlx::Result<bool> {
     let mut tx = db.begin().await?;
+    let mut changed = false;
     for job in batch {
         let mut query = sqlx::QueryBuilder::new(
             "INSERT INTO spans (trace_id,id,parent,name,kind,start,end,failed,input,output,source,content,expires,session_id,graph,gateway,model,usage_mask,error) ",
@@ -375,6 +378,7 @@ async fn commit(db: &SqlitePool, batch: &[Write]) -> sqlx::Result<()> {
                 .await?
                 .into_iter()
                 .collect();
+            changed |= !added.is_empty();
             let mut labels = std::collections::HashMap::new();
             for span in &job.rows {
                 if let Some(release) = &span.release
@@ -398,10 +402,17 @@ async fn commit(db: &SqlitePool, batch: &[Write]) -> sqlx::Result<()> {
                 update.build().persistent(false).execute(&mut *tx).await?;
             }
         } else {
-            query.build().persistent(false).execute(&mut *tx).await?;
+            changed |= query
+                .build()
+                .persistent(false)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected()
+                > 0;
         }
     }
-    tx.commit().await
+    tx.commit().await?;
+    Ok(changed)
 }
 
 pub async fn writer(
@@ -416,14 +427,14 @@ pub async fn writer(
             _ = drain.cancelled(), if !jobs.is_closed() => { jobs.close(); continue; }
             n = jobs.recv_many(&mut batch,8) => if n == 0 { break; },
         }
-        let ok = commit(&db, &batch).await.is_ok();
-        if ok {
-            cache.invalidate();
-        } else {
-            eprintln!("Failed to commit trace batch");
+        let result = commit(&db, &batch).await;
+        match result {
+            Ok(true) => cache.invalidate(),
+            Ok(false) => (),
+            Err(_) => eprintln!("Failed to commit trace batch"),
         }
         for job in batch.drain(..) {
-            let _ = job.done.send(ok);
+            let _ = job.done.send(result.is_ok());
         }
     }
 }

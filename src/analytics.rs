@@ -76,19 +76,20 @@ const WINDOW: &str = "WITH selected AS (
         ORDER BY start, parent!='' LIMIT 1), name)=?8)
 )";
 
-// One subquery per trace reads its spans where they are stored together. Joining and grouping would sort them all.
+// Keep the time index for window selection, then visit spans in primary-key order.
+// LIMIT -1 prevents SQLite from flattening away the ordered subquery.
 const TRACES: &str = "
 SELECT t.trace_id, t.start, t.duration, t.failed, (SELECT json_array(
         coalesce(substr(min(CASE WHEN kind='agent' AND name!='operation'
             THEN printf('%020d%d%s', start, parent!='', name) END), 22), t.name),
-        coalesce(max(failed AND parent=''), 0),
-        coalesce(sum(CASE WHEN kind IN ('llm','embedding') THEN input END), 0),
-        coalesce(sum(CASE WHEN kind IN ('llm','embedding') THEN output END), 0),
-        coalesce(sum(kind='llm'), 0), coalesce(sum(kind='tool'), 0),
-        coalesce(sum(CASE WHEN kind='llm' THEN end-start END), 0),
-        coalesce(sum(CASE WHEN kind='tool' THEN end-start END), 0))
+        coalesce(max(failed) FILTER (WHERE parent=''), 0),
+        coalesce(sum(input) FILTER (WHERE kind IN ('llm','embedding')), 0),
+        coalesce(sum(output) FILTER (WHERE kind IN ('llm','embedding')), 0),
+        count(*) FILTER (WHERE kind='llm'), count(*) FILTER (WHERE kind='tool'),
+        coalesce(sum(end-start) FILTER (WHERE kind='llm'), 0),
+        coalesce(sum(end-start) FILTER (WHERE kind='tool'), 0))
     FROM spans WHERE trace_id=t.trace_id) AS totals
-FROM selected t";
+FROM (SELECT * FROM selected ORDER BY trace_id LIMIT -1) t";
 
 // Steps are reported only when named. The root is the run itself, so it is left out.
 const OPERATIONS: &str = "
@@ -99,7 +100,8 @@ SELECT s.source, s.kind,
     sum(CASE WHEN s.usage_mask=3 OR (s.kind='embedding' AND s.usage_mask=1) THEN 1 ELSE 0 END) AS complete,
     sum(CASE WHEN s.usage_mask IS NULL AND coalesce(json_extract(s.gateway,'$.usage_reported'),1)=1 THEN 1 ELSE 0 END) AS unknown,
     json_group_array(s.end-s.start) AS durations
-FROM selected t CROSS JOIN spans s ON t.trace_id=s.trace_id
+FROM (SELECT trace_id FROM selected ORDER BY trace_id LIMIT -1) t
+CROSS JOIN spans s ON t.trace_id=s.trace_id
 WHERE s.kind IN ('llm','embedding','tool')
     OR (s.kind IN ('chain','agent','retriever') AND s.parent!='' AND s.name!='operation')
 GROUP BY s.source,s.kind,label ORDER BY calls DESC,s.source,label";
@@ -240,12 +242,22 @@ struct Outlier {
 }
 
 fn highest(traces: &[&Trace], rank: fn(&Trace) -> i64) -> Vec<Outlier> {
-    let mut ranked: Vec<_> = traces.iter().filter(|t| rank(t) > 0).collect();
-    ranked.sort_unstable_by_key(|t| std::cmp::Reverse((rank(t), t.start)));
+    let mut ranked = Vec::with_capacity(6);
+    for &trace in traces {
+        let score = rank(trace);
+        if score <= 0 {
+            continue;
+        }
+        let key = (score, trace.start);
+        let index = ranked.partition_point(|(other, _)| *other >= key);
+        if index < 5 {
+            ranked.insert(index, (key, trace));
+            ranked.truncate(5);
+        }
+    }
     ranked
         .into_iter()
-        .take(5)
-        .map(|t| Outlier {
+        .map(|(_, t)| Outlier {
             trace_id: t.trace_id.clone(),
             agent: t.totals.agent.to_string(),
             start: t.start,
