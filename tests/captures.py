@@ -20,7 +20,7 @@ import time
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 from playwright.sync_api import sync_playwright
 
-NAMES = Path("TraceLocal.command").read_text().split('--allow-names "')[1].split('"')[0]
+NAMES = Path("desktop/collector.args").read_text().splitlines()[1]
 MODEL = "qwen2.5:0.5b"
 # The short examples always use port 4318. Send them to this scene's server instead.
 RUN = ("import functools, runpy, sys, tracelocal; "

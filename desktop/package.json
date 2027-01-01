@@ -1,0 +1,12 @@
+{
+  "name": "tracelocal-desktop",
+  "private": true,
+  "scripts": {
+    "build": "tauri build --bundles app",
+    "dev": "tauri dev",
+    "dmg": "tauri build --bundles app,dmg"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1"
+  }
+}

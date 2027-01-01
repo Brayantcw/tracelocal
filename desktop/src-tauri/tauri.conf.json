@@ -1,0 +1,22 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "TraceLocal",
+  "version": "0.1.0",
+  "identifier": "com.tracelocal.desktop",
+  "build": {
+    "beforeBuildCommand": "bash prepare.sh",
+    "beforeDevCommand": { "script": "bash prepare.sh", "wait": true },
+    "frontendDist": "http://127.0.0.1:4318"
+  },
+  "app": {
+    "windows": [],
+    "security": { "capabilities": [] }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app"],
+    "externalBin": ["binaries/tracelocal"],
+    "icon": ["icons/icon.icns", "icons/icon.png"],
+    "macOS": { "minimumSystemVersion": "11.0", "signingIdentity": "-" }
+  }
+}

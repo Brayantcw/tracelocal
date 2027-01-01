@@ -18,7 +18,7 @@ def run():
     env = {**os.environ, "TRACELOCAL_ADMIN_KEY": key, "TRACELOCAL_READ_KEY":secrets.token_hex(24),
            "TRACELOCAL_KEY":secrets.token_hex(24),
            "TRACELOCAL_CAPTURE_KEY":secrets.token_hex(24)}
-    names = Path("TraceLocal.command").read_text().split('--allow-names "')[1].split('"')[0]
+    names = Path("desktop/collector.args").read_text().splitlines()[1]
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
         server = subprocess.Popen([
             "target/release/tracelocal", "--db", f"{tmp}/demo.sqlite", "--http-port", "0",

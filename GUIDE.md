@@ -3,10 +3,39 @@
 Start with the [quickstart and examples](README.md). Run commands from the
 repository root. The release executable embeds the built dashboard.
 
-- **Setup:** [macOS launcher](#running-on-macos), [access and retention](#access-capture-and-retention), [manual launch](#run-the-demo-without-the-launcher)
+- **Setup:** [desktop app](#macos-desktop-preview), [macOS launcher](#running-on-macos), [access and retention](#access-capture-and-retention), [manual launch](#run-the-demo-without-the-launcher)
 - **Explore:** [projects](#projects-environments-and-agent-versions), [comparison](#compare-two-traces), [analytics](#historical-analytics), [sessions](#graph-and-sessions), [conversations](#inspecting-conversations)
 - **Connect:** [local gateway](#local-ai-gateway-optional), [booking agent](#local-langgraph-booking-agent), [LangGraph debugger](#langgraph-event-debugger), [CLI tools](#github-copilot-cli-and-claude-code), [Python SDK](#instrumentation)
 - **Reference:** [protocol](#protocol-and-privacy-boundary), [integration checks](#integration-checks-and-benchmark), [visual review](#visual-review)
+
+## macOS desktop preview
+
+Follow the [desktop quickstart](README.md#macos-app-preview). The Tauri 2
+window uses the same React dashboard served by the local Rust collector.
+No separate web server, desktop API permissions or second trace database
+are required. The build targets the current Mac's architecture and uses
+ad-hoc signing for local use, not Developer ID signing or notarization.
+
+When launched on its own, the app starts its bundled `tracelocal` on
+loopback ports 4318 (HTTP) and 4317 (gRPC), with metadata-only capture,
+the launcher's allowlists and 30-day retention. The menu bar shows
+**Collector managed by app**. Closing the window hides it. Quitting the app
+asks the collector to finish pending writes and stop.
+
+If `TraceLocal.command` is already running, the app instead requests a
+single-use sign-in code from its private socket and displays **Using existing
+collector**. In that mode the running collector supplies the dashboard
+version and configuration. Keep its Terminal open. To use optional flags
+such as `--gateway` or `--allow-redacted`, quit the app, start the launcher
+with those flags, then open the app. If the collector stops, quit and
+reopen the app to reconnect or start a new collector.
+
+To package both the app and a local disk image, run
+`CI=true npm --prefix desktop run dmg -- --ci`. The image is under
+`desktop/src-tauri/target/release/bundle/dmg/`.
+After building, run the desktop lifecycle tests with
+`cargo test --release --locked --manifest-path desktop/src-tauri/Cargo.toml`.
+They use a temporary socket and database, not your live traces.
 
 ## Running on macOS
 

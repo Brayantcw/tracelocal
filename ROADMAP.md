@@ -5,7 +5,23 @@ default workflow local, metadata-only and usable without a model provider.
 See the [quickstart](README.md) for working examples and the [guide](GUIDE.md)
 for current behavior. The priorities below are proposals, not release dates.
 
-## Next, in priority order
+## Desktop track (macOS first)
+
+1. **Local preview (implemented).** Package the existing collector and React
+   dashboard with Tauri 2. Share the browser launcher's database, defaults
+   and one-time sign-in. Close hides the window; Quit stops only a collector
+   the app started. Keep the CLI and browser independently buildable.
+2. **Everyday use.** Show live collector health and recovery actions in the
+   menu bar. Add opt-in launch at login and a clear way to stop collection.
+   Test sleep, wake, port conflicts and unexpected collector exits.
+3. **Setup and preferences.** Guide users through connecting one integration
+   and sending a test trace. Expose retention, Keychain, gateway and redacted
+   capture settings, indicating which changes require a collector restart.
+4. **Distribution.** Sign and notarize a DMG, verify clean installation and
+   upgrades without losing traces, then add signed updates. Assess Windows
+   and Linux after replacing macOS-specific lifecycle and reopen mechanisms.
+
+## Dashboard priorities
 
 1. **Delete a trace or session on demand.** Today cleanup is time-based.
    Add a dashboard-only action that previews the affected trace count and
@@ -38,8 +54,6 @@ for current behavior. The priorities below are proposals, not release dates.
   short-burst checks, not capacity guarantees.
 - **Local provider diagnostics:** distinguish an unreachable gateway, an
   unavailable upstream and a missing model without sending a test prompt.
-- **macOS distribution:** ship a signed build with start, stop and reopen
-  controls so first-time users don't need Rust or Node.js.
 - **Local evaluation:** attach scores to traces and compare approved datasets.
   Do not turn expiring conversations into permanent examples automatically.
 

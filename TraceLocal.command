@@ -15,9 +15,10 @@ if [[ -S "$socket" ]] && code=$(curl --noproxy '*' --unix-socket "$socket" --max
     exit 0
 fi
 export TRACELOCAL_LAUNCH_CODE="$(openssl rand -hex 32)"
-options=(--allow-names "research,lookup,summarize,Booking agent,Booking agent: search,Booking agent: confirm,Find table,Confirm table,Read request,Check availability,Reserve table,Write reply,Local Qwen,Await confirmation"
-         --allow-fields "message,pending,result,reply"
-         --allow-models "qwen2.5:0.5b,text-embedding-nomic-embed-text-v1.5")
+options=()
+while IFS= read -r option || [[ -n "$option" ]]; do
+    options+=("$option")
+done < desktop/collector.args
 demo=""
 for arg in "$@"; do
     case "$arg" in
