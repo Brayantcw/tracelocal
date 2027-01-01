@@ -197,8 +197,8 @@ def banner(output):
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="chrome")
         page = browser.new_page(viewport={"width": 1280, "height": 640})
-        page.goto(Path("assets/banner.svg").resolve().as_uri())
-        page.screenshot(path=output / "banner.png")
+        page.goto(Path("assets/beagle-banner.svg").resolve().as_uri())
+        page.screenshot(path=output / "beagle-banner.png")
         browser.close()
 
 
