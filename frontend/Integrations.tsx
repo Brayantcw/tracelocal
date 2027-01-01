@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { KeyActions, scopedKey, type Policy } from "./Access";
+import { copyText, KeyActions, scopedKey, type Policy } from "./Access";
 import { tag, type Release } from "./Projects";
 
 export const sources = { copilot: "GitHub Copilot CLI", claude: "Claude Code" };
@@ -50,7 +50,7 @@ export function Integrations({ activity, localKey, policy, catalog }: { activity
   const launch = command(source,capture,catalog.find(r=>tag(r)===release));
   async function copy(value: string, label: string) {
     try {
-      await navigator.clipboard.writeText(value);
+      await copyText(value);
       setMessage(label + " copied.");
     } catch {
       setMessage("Clipboard unavailable. Copy the command manually.");
@@ -68,12 +68,11 @@ export function Integrations({ activity, localKey, policy, catalog }: { activity
       setTest("Collector unavailable");
     }
   }
-  return <main className="integrations">
-    <section className="heading"><h1>Integrations</h1>
+  return <div className="integrations">
+    <section className="heading"><h2>Coding assistants</h2>
       <div><small role="status">{test}</small><button onClick={probe}>Test local collector</button></div>
     </section>
     <aside>
-      <h2>Coding assistants</h2>
       {(Object.keys(sources) as Source[]).map(id => {
         const item = activity.find(a => a.source === id);
         return <button key={id} aria-pressed={source === id} onClick={() => {choose(id); setCapture(false); setMessage("");}}>
@@ -98,9 +97,9 @@ export function Integrations({ activity, localKey, policy, catalog }: { activity
         {catalog.map(r=><option key={tag(r)}>{tag(r)}</option>)}
       </select>
       <section className="profile">
-        <label><input type="checkbox" disabled={!policy.capture} checked={capture} onChange={e => {setCapture(e.target.checked); setMessage("");}} />
-          Include redacted messages and tool calls · 24 hours</label>
-        <small>{!policy.capture ? "Metadata only is enforced. To permit redacted capture, stop the server and relaunch with --allow-redacted." : capture ? "Raw content can reach the local collector before filtering. Redaction can miss sensitive text. SQLite is not encrypted by TraceLocal." : "Metadata only. Enable before copying the command to inspect future messages."}</small>
+        <label><input type="checkbox" checked={capture} onChange={e => {setCapture(e.target.checked); setMessage("");}} />
+          Include messages and tool calls, redacted · kept 24 hours</label>
+        <small>{capture ? "Raw content can reach the local collector before filtering. Redaction can miss sensitive text. SQLite is not encrypted by TraceLocal. Copying the key below turns on message saving." : "Metadata only. Enable before copying the command to inspect future messages."}</small>
         <small>Check managed telemetry settings first: they can override capture and destinations. Model requests still go to your configured provider.</small>
       </section>
       <ol>
@@ -114,10 +113,10 @@ export function Integrations({ activity, localKey, policy, catalog }: { activity
           <KeyActions key={String(capture)} session={localKey} scope={capture ? "capture" : "ingest"} />
         </li>
         <li><strong>Run a task</strong>
-          <p>Check the last span time here, then filter Explorer by {sources[source]}.</p>
+          <p>Check the last span time here, then open Runs.</p>
         </li>
       </ol>
       <small role="status">{message}</small>
     </article>
-  </main>;
+  </div>;
 }

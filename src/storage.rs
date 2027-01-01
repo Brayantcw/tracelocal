@@ -1,6 +1,6 @@
 use axum::{
     Json,
-    extract::{Path, Query, State},
+    extract::{Path, State},
     http::StatusCode,
 };
 use serde::Serialize;
@@ -27,6 +27,8 @@ pub struct Span {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
     pub expires: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     pub source: String,
     pub trace_id: String,
     pub id: String,
@@ -67,7 +69,7 @@ pub async fn open(path: &std::path::Path, days: u32) -> sqlx::Result<SqlitePool>
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&mut *tx)
         .await?;
-    if version > 9 {
+    if version > 10 {
         return Err(sqlx::Error::Protocol(
             "Database requires a newer TraceLocal release".into(),
         ));
@@ -149,6 +151,15 @@ pub async fn open(path: &std::path::Path, days: u32) -> sqlx::Result<SqlitePool>
         sqlx::raw_sql(include_str!("projects.sql"))
             .execute(&mut *tx)
             .await?;
+    }
+    if version < 10 {
+        sqlx::raw_sql(
+            "ALTER TABLE spans ADD COLUMN error TEXT;
+            CREATE TABLE settings (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+            PRAGMA user_version=10;",
+        )
+        .execute(&mut *tx)
+        .await?;
     }
     purge(&mut tx, days).await?;
     tx.commit().await?;
@@ -296,7 +307,7 @@ async fn commit(db: &SqlitePool, batch: &[Write]) -> sqlx::Result<()> {
     let mut tx = db.begin().await?;
     for job in batch {
         let mut query = sqlx::QueryBuilder::new(
-            "INSERT INTO spans (trace_id,id,parent,name,kind,start,end,failed,input,output,source,content,expires,session_id,graph,gateway,model,usage_mask) ",
+            "INSERT INTO spans (trace_id,id,parent,name,kind,start,end,failed,input,output,source,content,expires,session_id,graph,gateway,model,usage_mask,error) ",
         );
         query.push_values(&job.rows, |mut b, s| {
             b.push_bind(&s.trace_id)
@@ -316,7 +327,8 @@ async fn commit(db: &SqlitePool, batch: &[Write]) -> sqlx::Result<()> {
                 .push_bind(&s.graph)
                 .push_bind(&s.gateway)
                 .push_bind(&s.model)
-                .push_bind(s.usage_mask);
+                .push_bind(s.usage_mask)
+                .push_bind(&s.error);
         });
         query.push(" ON CONFLICT(trace_id,id) DO NOTHING");
         if job.rows.iter().any(|s| s.release.is_some()) {
@@ -421,7 +433,7 @@ pub async fn detail(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<Span>>, StatusCode> {
     sqlx::query_as(
-        "SELECT trace_id,id,parent,name,kind,start,end,failed,input,output,source,session_id,graph,gateway,model,usage_mask,
+        "SELECT trace_id,id,parent,name,kind,start,end,failed,input,output,source,session_id,graph,gateway,model,usage_mask,error,
         CASE WHEN expires>unixepoch() THEN content END AS content,
         CASE WHEN expires<=unixepoch() THEN 0 ELSE expires END AS expires
         FROM spans WHERE trace_id=? ORDER BY start, id LIMIT 2000",
@@ -464,45 +476,6 @@ pub async fn gateway(
     Ok(Json(serde_json::json!({"port":port,"models":models})))
 }
 
-#[derive(FromRow, Serialize)]
-pub struct Session {
-    session_id: String,
-    name: String,
-    source: String,
-    start: i64,
-    end: i64,
-    count: i64,
-    tokens: i64,
-    failures: i64,
-}
-
-#[derive(serde::Deserialize)]
-pub struct SessionQuery {
-    include: Option<String>,
-}
-
-pub async fn sessions(
-    State(db): State<SqlitePool>,
-    Query(query): Query<SessionQuery>,
-) -> Result<Json<Vec<Session>>, StatusCode> {
-    sqlx::query_as(
-        // A session is named after its first trace.
-        "SELECT latest.*, (SELECT name FROM session_traces m JOIN traces USING(trace_id)
-            WHERE m.session_id=latest.session_id AND m.source=latest.source
-            ORDER BY traces.start, trace_id LIMIT 1) AS name
-        FROM (SELECT session_id, source, min(start) AS start, max(end) AS end,
-            count(*) AS count, sum(tokens) AS tokens, sum(failed) AS failures
-            FROM session_traces JOIN traces USING(trace_id)
-            GROUP BY session_id, source ORDER BY session_id=? DESC, end DESC, session_id LIMIT 100) latest
-        ORDER BY latest.end DESC, latest.session_id",
-    )
-    .bind(query.include)
-    .fetch_all(&db)
-    .await
-    .map(Json)
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
-}
-
 pub async fn history(
     State(db): State<SqlitePool>,
     Path(id): Path<String>,
@@ -526,7 +499,7 @@ pub async fn steps(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<Span>>, StatusCode> {
     sqlx::query_as(
-        "SELECT trace_id,id,parent,name,kind,start,end,failed,input,output,source,session_id,graph,gateway,model,usage_mask,
+        "SELECT trace_id,id,parent,name,kind,start,end,failed,input,output,source,session_id,graph,gateway,model,usage_mask,error,
         NULL AS content, CASE WHEN expires<=unixepoch() THEN 0 ELSE expires END AS expires
         FROM spans WHERE graph IS NULL AND trace_id IN
         (SELECT trace_id FROM session_traces JOIN traces USING(trace_id)

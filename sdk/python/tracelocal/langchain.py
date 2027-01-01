@@ -27,6 +27,11 @@ class TraceLocalCallback(BaseCallbackHandler):
             self._active[run_id] = self.client._start(name, kind, parent)
             return self._active[run_id]
 
+    @staticmethod
+    def _named(serialized, kwargs):
+        if not kwargs.get("name") and isinstance(serialized, dict):
+            kwargs["name"] = serialized.get("name")
+
     def on_chain_start(self, serialized, inputs, **kwargs):
         root = self.agent_input is not None and kwargs.get("parent_run_id") is None
         span = self._start("AGENT" if root else "CHAIN", **kwargs)
@@ -36,15 +41,16 @@ class TraceLocalCallback(BaseCallbackHandler):
                 self.client._content(span, "user", value)
 
     def on_tool_start(self, serialized, input_str, **kwargs):
-        if not kwargs.get("name") and isinstance(serialized, dict):
-            kwargs["name"] = serialized.get("name")
+        self._named(serialized, kwargs)
         span = self._start("TOOL", **kwargs)
         self.client._content(span, "arguments", kwargs.get("inputs") or input_str)
 
     def on_llm_start(self, serialized, prompts, **kwargs):
+        self._named(serialized, kwargs)
         self._start("LLM", **kwargs)
 
     def on_chat_model_start(self, serialized, messages, **kwargs):
+        self._named(serialized, kwargs)
         span = self._start("LLM", **kwargs)
         if self.client.capture == "redacted" and self.agent_input is None:
             for group in messages:
@@ -54,11 +60,11 @@ class TraceLocalCallback(BaseCallbackHandler):
     def on_retriever_start(self, serialized, query, **kwargs):
         self._start("RETRIEVER", **kwargs)
 
-    def _end(self, *, run_id, failed=False, usage=None, **_):
+    def _end(self, *, run_id, failed=False, usage=None, error=None, **_):
         with self._lock:
             span = self._active.pop(run_id, None)
         if span is not None:
-            self.client._finish(span, failed, usage)
+            self.client._finish(span, failed, usage, error)
 
     def on_llm_end(self, response, **kwargs):
         usage = {}
@@ -88,6 +94,6 @@ class TraceLocalCallback(BaseCallbackHandler):
         self._end(**kwargs)
 
     def on_chain_error(self, error, **kwargs):
-        self._end(failed=True, **kwargs)
+        self._end(failed=True, error=error, **kwargs)
 
     on_llm_error = on_tool_error = on_retriever_error = on_chain_error

@@ -12,7 +12,13 @@ use opentelemetry_proto::tonic::{
     common::v1::{KeyValue, any_value::Value},
 };
 use prost::Message;
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::HashSet,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use tokio::sync::{mpsc, oneshot};
 use tonic::{Request, Response, Status};
 
@@ -21,7 +27,9 @@ pub struct Collector {
     pub catalog: crate::projects::Catalog,
     pub models: Arc<HashSet<String>>,
     pub fields: Arc<HashSet<String>>,
-    pub capture_enabled: bool,
+    pub capture: Arc<AtomicBool>,
+    /// Keep names and failure reasons as reported, after filtering, instead of only approved names.
+    pub observe: bool,
     pub names: Arc<HashSet<String>>,
     pub sender: mpsc::Sender<Write>,
 }
@@ -44,6 +52,24 @@ fn session(attrs: &[KeyValue]) -> Option<String> {
         }
     }
     None
+}
+
+/// "execute_tool get_weather" is clearer as "get_weather": the kind is stored separately.
+fn observed(name: &str) -> String {
+    let (operation, rest) = name.split_once(' ').unwrap_or((name, ""));
+    let shown = match operation {
+        "generate_content" | "chat" | "call_llm" | "text_completion" => "Model call",
+        "invoke_agent" | "invoke_workflow" | "invoke_node" | "execute_tool" if !rest.is_empty() => {
+            rest
+        }
+        _ => name,
+    };
+    let label = crate::content::label(shown);
+    if label.is_empty() {
+        "operation".into()
+    } else {
+        label
+    }
 }
 
 fn claude_operation(name: &str) -> Option<(&'static str, &'static str)> {
@@ -124,17 +150,23 @@ impl Collector {
                         start: (s.start_time_unix_nano / 1000) as i64,
                         end: (s.end_time_unix_nano / 1000) as i64,
                         failed: s.status.as_ref().is_some_and(|status| status.code == 2),
-                        name: self
-                            .names
-                            .get(&s.name)
-                            .cloned()
-                            .unwrap_or_else(|| "operation".into()),
+                        name: if self.observe {
+                            observed(&s.name)
+                        } else {
+                            self.names
+                                .get(&s.name)
+                                .cloned()
+                                .unwrap_or_else(|| "operation".into())
+                        },
                         ..Default::default()
                     };
                     if let Some(attr) = s.attributes.iter().find(|a| a.key == "tracelocal.graph") {
                         if let Some(Value::StringValue(raw)) =
                             attr.value.as_ref().and_then(|a| a.value.as_ref())
-                            && let Some(event) = crate::graph::GraphEvent::parse(raw, &self.fields)
+                            && let Some(event) = crate::graph::GraphEvent::parse(
+                                raw,
+                                (!self.observe).then_some(&*self.fields),
+                            )
                             && !row.parent.is_empty()
                         {
                             row.kind = "langgraph".into();
@@ -145,7 +177,7 @@ impl Collector {
                     }
                     let mut claude_tokens = [None; 4];
                     let mut usage = 0;
-                    if self.capture_enabled && capture {
+                    if self.capture.load(Ordering::Relaxed) && capture {
                         row.content = crate::content::extract(&s, source);
                         if row.content.is_some() {
                             row.expires = Some(
@@ -157,6 +189,23 @@ impl Collector {
                             );
                         }
                     }
+                    if self.observe && row.failed {
+                        row.error = crate::content::failure(&s);
+                    }
+                    let tool = s.attributes.iter().find_map(|a| {
+                        match a.value.as_ref()?.value.as_ref()? {
+                            Value::StringValue(v)
+                                if self.observe
+                                    && matches!(
+                                        a.key.as_str(),
+                                        "tool_name" | "gen_ai.tool.name"
+                                    ) =>
+                            {
+                                Some(crate::content::label(v))
+                            }
+                            _ => None,
+                        }
+                    });
                     let claude_model = s.name == "claude_code.llm_request";
                     for attr in s.attributes {
                         match (attr.key.as_str(), attr.value.and_then(|v| v.value)) {
@@ -166,9 +215,13 @@ impl Collector {
                                 | "llm.model_name"
                                 | "model",
                                 Some(Value::StringValue(model)),
-                            ) if self.models.contains(&model) => {
+                            ) if self.observe || self.models.contains(&model) => {
                                 if row.model.is_none() || attr.key == "gen_ai.response.model" {
-                                    row.model = Some(model);
+                                    row.model = Some(if self.observe {
+                                        crate::content::label(&model)
+                                    } else {
+                                        model
+                                    });
                                 }
                             }
                             (key, Some(Value::IntValue(n @ 0..=2_147_483_647)))
@@ -214,7 +267,7 @@ impl Collector {
                             ) => {
                                 row.kind = match kind.as_str() {
                                     "AGENT" | "invoke_agent" => "agent",
-                                    "CHAIN" => "chain",
+                                    "CHAIN" | "invoke_workflow" | "invoke_node" => "chain",
                                     "LLM" | "chat" | "generate_content" | "text_completion" => {
                                         "llm"
                                     }
@@ -254,6 +307,18 @@ impl Collector {
                         };
                         row.name = name.into();
                         row.kind = kind.into();
+                    }
+                    if let Some(name) = tool.filter(|n| !n.is_empty())
+                        && source != "other"
+                        && matches!(row.name.as_str(), "Tool call" | "Tool execution")
+                    {
+                        row.name = name;
+                    } else if self.observe && row.name == "Operation" {
+                        row.name = observed(&s.name);
+                    }
+                    // ADK adds this span to combine parallel tool results. It is not a call.
+                    if s.name == "execute_tool (merged)" {
+                        row.kind = "other".into();
                     }
                     row.usage_mask = Some(usage);
                     rows.push(row);
@@ -339,7 +404,8 @@ pub async fn demo(State(c): State<Collector>) -> Result<axum::Json<String>, Stat
             ),
         ];
         for (name, kind, span_id, parent, start, end, body) in entries {
-            let content = (c.capture_enabled && body[0].is_object()).then(|| body.to_string());
+            let content = (c.capture.load(Ordering::Relaxed) && body[0].is_object())
+                .then(|| body.to_string());
             rows.push(Span {
                 session_id: Some(session.clone()),
                 source: "other".into(),

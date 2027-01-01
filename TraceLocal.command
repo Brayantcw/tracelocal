@@ -1,4 +1,5 @@
 #!/bin/bash
+# Start the collector and open its dashboard. Options go to the collector, such as --gateway-port 4320 or --keychain.
 set -eu
 cd "$(dirname "$0")"
 binary=./target/release/tracelocal
@@ -15,35 +16,9 @@ if [[ -S "$socket" ]] && code=$(curl --noproxy '*' --unix-socket "$socket" --max
     exit 0
 fi
 export TRACELOCAL_LAUNCH_CODE="$(openssl rand -hex 32)"
-options=(--allow-names "research,lookup,summarize,Booking agent,Booking agent: search,Booking agent: confirm,Find table,Confirm table,Read request,Check availability,Reserve table,Write reply,Local Qwen,Await confirmation"
-         --allow-fields "message,pending,result,reply"
-         --allow-models "qwen2.5:0.5b,text-embedding-nomic-embed-text-v1.5")
-demo=""
-for arg in "$@"; do
-    case "$arg" in
-        --gateway|--gateway-demo)
-            options+=(--gateway-port 4320)
-            if [[ "$arg" == --gateway-demo ]]; then
-                demo=gateway
-                export TRACELOCAL_GATEWAY_KEY="${TRACELOCAL_GATEWAY_KEY:-$(openssl rand -hex 24)}"
-            fi ;;
-        --booking-demo) demo=booking ;;
-        --compare-booking) demo=compare ;;
-        --allow-redacted) options+=(--allow-redacted) ;;
-        --keychain) options+=(--keychain) ;;
-        *) echo "Unknown option: $arg" >&2; exit 1 ;;
-    esac
-done
-if [[ "$demo" == booking || "$demo" == compare ]]; then
-    export TRACELOCAL_KEY="${TRACELOCAL_KEY:-$(openssl rand -hex 24)}"
-    export TRACELOCAL_CAPTURE_KEY="${TRACELOCAL_CAPTURE_KEY:-$(openssl rand -hex 24)}"
-fi
-"$binary" "${options[@]}" &
+"$binary" --observe-names "$@" &
 server=$!
 launch_code=$TRACELOCAL_LAUNCH_CODE
-demo_key=${TRACELOCAL_KEY:-}
-capture_key=${TRACELOCAL_CAPTURE_KEY:-}
-gateway_key=${TRACELOCAL_GATEWAY_KEY:-}
 unset TRACELOCAL_LAUNCH_CODE TRACELOCAL_KEY TRACELOCAL_CAPTURE_KEY TRACELOCAL_GATEWAY_KEY TRACELOCAL_ADMIN_KEY TRACELOCAL_READ_KEY
 stop_server() {
     kill -TERM "$server" 2>/dev/null || true
@@ -61,20 +36,6 @@ for attempt in {1..100}; do
         echo "Opening TraceLocal. Press Ctrl+C here to stop."
         open "$url/#launch=$launch_code"
         unset launch_code
-        if [[ "$demo" == compare ]]; then
-            for version in v1 v2; do
-                TRACELOCAL_KEY="$demo_key" .venv/bin/python examples/booking.py --version "$version" || echo "Booking demo failed; check Ollama and the booking extra." >&2
-            done
-        elif [[ "$demo" == booking ]]; then
-            if [[ " ${options[*]} " == *" --allow-redacted "* ]]; then
-                TRACELOCAL_CAPTURE_KEY="$capture_key" .venv/bin/python examples/booking.py --redacted
-            else
-                TRACELOCAL_KEY="$demo_key" .venv/bin/python examples/booking.py
-            fi
-        elif [[ "$demo" == gateway ]]; then
-            TRACELOCAL_GATEWAY_KEY="$gateway_key" python3 examples/gateway.py --provider both || echo "Check your local provider servers and models." >&2
-        fi
-        unset demo_key capture_key gateway_key
         wait "$server"
         trap - EXIT
         exit 0

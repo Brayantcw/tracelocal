@@ -1,51 +1,49 @@
 <p align="center">
-  <img src="assets/banner.png" alt="TraceLocal. See what your AI agent did. Traces stay on your machine. A timeline shows an agent, two overlapping tools and a model call." width="100%">
+  <img src="assets/banner.png" alt="TraceLocal, local tracing for AI agents. A beagle detective with a magnifying glass above a trace with an agent, two model calls and a failed tool" width="820">
 </p>
 
-<h1 align="center">TraceLocal: a local trace explorer for AI agents</h1>
+<h1 align="center">TraceLocal: local tracing and debugging for AI agents</h1>
 
 <p align="center">
   <img alt="Built with Rust" src="https://img.shields.io/badge/built%20with-Rust-138A78?labelColor=10233B">
-  <img alt="OpenTelemetry OTLP over HTTP and gRPC" src="https://img.shields.io/badge/OTLP-HTTP%20%2B%20gRPC-4A72B8?labelColor=10233B">
+  <img alt="OpenTelemetry OTLP over HTTP and gRPC" src="https://img.shields.io/badge/OpenTelemetry-OTLP-4A72B8?labelColor=10233B">
   <img alt="Python 3.11 or newer" src="https://img.shields.io/badge/Python%20SDK-3.11%2B-7E57C2?labelColor=10233B">
+  <img alt="macOS app" src="https://img.shields.io/badge/macOS-app-F5B83D?labelColor=10233B">
 </p>
 
-**TraceLocal** shows what your agent did: which tools and models it called, what ran in parallel, where it failed, and what changed between two versions. One Rust executable collects OpenTelemetry traces and serves the dashboard. Traces live in SQLite on your machine, with no Docker, hosted account or model needed to try it.
+**TraceLocal** shows what your AI agent did: every model and tool call, what ran in parallel, where it failed and why, and how long and how many tokens it took. It is LLM observability that runs entirely on your computer, with no cloud account and no Docker. Traces stay in a SQLite file.
 
-<p align="center"><img src="assets/demo.gif" alt="Opening a trace, seeing two lookups overlap, then comparing a failed run with its successful retry" width="900"></p>
+**Works with** Google ADK · LangGraph · LangChain · Claude Code · GitHub Copilot CLI · Ollama · LM Studio · plain Python · any OpenTelemetry (OTLP) exporter
 
-[Quickstart](#quickstart) · [Examples](#python-examples) · [Connect your agent](#connect-your-own-agent) · [Full guide](GUIDE.md) · [Roadmap](ROADMAP.md)
+<p align="center"><img src="assets/demo.gif" alt="Opening an agent run, finding the step that failed, then comparing it with its successful retry" width="820"></p>
 
-## Small enough to leave running
+## What you can do with it
 
-Measured on an Apple M4 Pro, with 10 spans per trace:
+- **Debug a run.** Read the conversation, the timeline and the agent graph, and go straight to the step that failed.
+- **Find patterns.** See which step fails most and why, which agent is slow or expensive, and which runs got stuck in a loop.
+- **Compare two runs or versions.** Calls, time and tokens side by side.
+- **Keep prompts private.** Only names, timing, errors and token counts are saved, unless you choose to include messages for an agent.
+- **Leave it running.** It uses 11 MB of memory when idle.
 
-| | Empty | 100,000 spans | 1,000,000 spans |
-|---|---:|---:|---:|
-| Memory | **11 MB** | 25 MB | **30 MB** |
-| Disk | | 24 MB | about 200 MB |
-| List the latest 100 traces | | 0.4 ms | **0.5 ms** |
-| Open one trace | | 0.1 ms | **0.1 ms** |
-| 24-hour analytics, after new data | | 86 ms | 1.2 s |
-| 24-hour analytics, cached | | 0.2 ms | 0.2 ms |
+<p align="center"><img src="assets/analytics.png" alt="AI agent analytics: runs, error rate, P95 latency and tokens, the tool that fails and why, and charts by hour" width="820"></p>
 
-The executable is 10 MB, starts in about 6 ms and uses no measurable CPU when idle. It stores a burst of 100,000 spans at about **270,000 spans per second**. The Python SDK adds about **24 µs per span** to your agent.
+## Install
 
-<details>
-<summary>How this was measured, and what it doesn't show</summary>
+Prebuilt downloads aren't available yet, so you build it once. You need [Rust](https://rustup.rs) and Node.js 22.12+.
 
-- macOS 26.6, a release build, synthetic metadata-only spans, and a new database for each run. Everything ran on one machine. Read times are medians of 8 to 20 requests to the API and don't include drawing the page.
-- These are short bursts, not sustained load. Writing slows as the database grows: going from 100,000 to 1,000,000 spans ran at about 136,000 spans per second.
-- Analytics are recomputed over every trace in the range after new data arrives, so that time grows with your history. The result is then cached for up to 30 seconds.
-- Memory was sampled ten times a second with `ps`, with no dashboard open. The start time is the median of ten starts, with the executable already in the system's file cache.
-- The SDK figure is a tight loop of 20,000 model spans, including time spent waiting for its queue. None were dropped.
-- To repeat it, use [`tests/footprint.py`](tests/footprint.py), [`tests/throughput.py`](tests/throughput.py) and [`tests/sdk_burst.py`](tests/sdk_burst.py). They use temporary databases, never your traces.
+**macOS app** (also needs the Xcode Command Line Tools):
 
-</details>
+```sh
+npm --prefix frontend ci
+npm --prefix desktop ci
+npm --prefix desktop run build
+cp -R desktop/src-tauri/target/release/bundle/macos/TraceLocal.app /Applications/
+open /Applications/TraceLocal.app
+```
 
-## Quickstart
+Closing the window keeps collecting. **Quit TraceLocal** in the menu bar stops it.
 
-On macOS, install stable Rust (edition 2024) and Node.js 22.12+ with npm. From the repository root, build the dashboard **before** the executable:
+**Browser dashboard**, without the app:
 
 ```sh
 npm --prefix frontend ci
@@ -54,187 +52,73 @@ cargo build --release --locked
 ./TraceLocal.command
 ```
 
-The launcher opens a signed-in browser tab. Choose **Sessions → Create demo session** to write two synthetic calculator traces, select one, then open **Execution** to see how long each operation took. No Python setup is needed.
+Then choose **Try a sample run** to see a trace without writing any code.
 
-Keep the terminal open. Press Ctrl+C to stop the server. To reopen a closed tab, double-click `TraceLocal.command` in Finder. To run the binary directly, see [manual launch](GUIDE.md#run-the-demo-without-the-launcher).
+## Connect your agent
 
-## Python examples
-
-With TraceLocal running, open a second terminal in the repository root. Use Python 3.11+ and [uv](https://docs.astral.sh/uv/). At the hidden prompt, paste the key from **Integrations → Copy ingestion key**.
-
-```sh
-uv venv --python 3.11
-uv pip install -e ./sdk/python
-export TRACELOCAL_KEY="$(.venv/bin/python -c 'from getpass import getpass; print(getpass("Ingestion key: "))')"
-.venv/bin/python examples/demo.py
-```
-
-In **Explorer**, open `research`. You should see a `lookup` tool call followed by a `summarize` model call reporting 80 input and 15 output tokens.
-
-By default the server generates new keys on restart. If exports stop working, copy the current ingestion key and repeat the `export` command.
-
-| Example | Shows | Needs |
-|---|---|---|
-| [`demo.py`](examples/demo.py) | The smallest useful trace | |
-| [`parallel.py`](examples/parallel.py) | [Tools that overlap](#see-what-ran-in-parallel) | |
-| [`recovery.py`](examples/recovery.py) | [A failure and its retry](#find-out-why-a-run-failed) | |
-| [`conversation.py`](examples/conversation.py) | [Redacted messages](#read-the-conversation-if-you-choose-to) | Redacted capture turned on |
-| [`booking.py`](examples/booking.py) | [A session](#follow-a-whole-conversation), [where it paused](#see-where-an-agent-paused) and [two versions of it](#compare-two-versions) | [Ollama and Qwen](GUIDE.md#local-langgraph-booking-agent) |
-| [`gateway.py`](examples/gateway.py) | [Tracing without the SDK](#trace-local-models-without-an-sdk) | Ollama or LM Studio |
-
-The first four simulate their tools and models. The booking agent and the gateway call a real local model. Every image below comes from the real dashboard.
-
-### See what ran in parallel
-
-```sh
-.venv/bin/python examples/parallel.py
-```
-
-Open **research → Execution**. The two `lookup` calls overlap, and `summarize` starts only when the slower one is done, so that is the one to speed up.
-
-<p align="center"><img src="assets/parallel.png" alt="A timeline with two overlapping lookup calls of 81 and 51 ms, followed by summarize" width="820"></p>
-
-### Find out why a run failed
-
-```sh
-.venv/bin/python examples/recovery.py
-```
-
-In **Sessions**, select the failed trace and **Pin as baseline**, then select the retry and **Compare with baseline**. The lookup failed the first time, so `summarize` was never called.
-
-<p align="center"><img src="assets/recovery.png" alt="A failed run next to its retry. Only the retry called summarize" width="820"></p>
-
-### Follow a whole conversation
-
-Each message to an agent is one trace, and a session keeps them together. Pass the same `session_id` to the client for every turn, then open the session in **Sessions**. In **Explorer**, **Open session** takes you there from any trace.
-
-**Conversation** shows each question with its answer, and folds the steps in between into one line. Long messages are shortened, and a long session opens with only its latest turns expanded.
-
-<p align="center"><img src="assets/session.png" alt="A session of the booking agent, with its two traces on the left and the conversation on the right" width="820"></p>
-
-The messages are shown because [redacted capture](#read-the-conversation-if-you-choose-to) was on. Without it, the session opens on **Execution**, which shows every step of every turn on one time scale:
-
-<p align="center"><img src="assets/session-execution.png" alt="Every step of both booking turns as a timeline" width="820"></p>
-
-**Graph** groups repeated calls by name, kind and caller, with counts, average times and failures. Select a node for its latest call or use **Calls** to inspect an earlier one. **Back to session** returns to the same view.
-
-<p align="center"><img src="assets/session-graph.png" alt="A map of the booking agent: its four steps, and the tools and models they call" width="820"></p>
-
-### See where an agent paused
-
-This LangGraph agent runs on a real `qwen2.5:0.5b` model in Ollama and books a table from a fictional inventory. After the [setup](GUIDE.md#local-langgraph-booking-agent), stop TraceLocal and run:
-
-```sh
-./TraceLocal.command --booking-demo
-```
-
-Open the first trace in **Sessions**, then **Pauses & state**. This tab appears only for LangGraph agents that use the [event adapter](GUIDE.md#langgraph-event-debugger). The agent finds a table, writes a reply, and pauses until someone confirms.
-
-<p align="center"><img src="assets/booking.png" alt="LangGraph tasks in time order, ending with an interrupt while the agent awaits confirmation" width="820"></p>
-
-### Compare two versions
-
-Version 1 of the booking agent asks the model to rephrase an answer it already has. Version 2 returns the answer directly. With TraceLocal stopped:
-
-```sh
-./TraceLocal.command --compare-booking
-```
-
-Pin **Booking agent: search** from `v1`, then compare it with the one from `v2`:
-
-| | v1 | v2 |
-|---|---:|---:|
-| Model calls | 2 | **1** |
-| Input tokens | 92 | **43** |
-| Output tokens | 40 | **20** |
-
-<p align="center"><img src="assets/versions.png" alt="Versions 1 and 2 of the booking agent side by side, with half the model calls in version 2" width="820"></p>
-
-This is one run of each version. It shows what changed, but one pair can't prove that a version is faster or better.
-
-### Trace local models without an SDK
-
-The [gateway](GUIDE.md#local-ai-gateway-optional) sits in front of Ollama or LM Studio. Point any OpenAI-compatible client at it to record latency, time to first text and output speed for each model. Prompts and replies are never stored. With TraceLocal stopped:
-
-```sh
-./TraceLocal.command --gateway
-```
-
-Then, in another terminal, paste the key from **Gateway → Copy gateway key**:
-
-```sh
-python3 examples/gateway.py
-```
-
-<p align="center"><img src="assets/gateway.png" alt="The gateway page with latency, first text and output speed for five requests to Qwen" width="820"></p>
-
-### Read the conversation, if you choose to
-
-Messages and tool payloads are off by default. To see them, start TraceLocal with `./TraceLocal.command --allow-redacted` and set `TRACELOCAL_CAPTURE_KEY` to the key from **Integrations → Copy capture key**:
-
-```sh
-.venv/bin/python examples/conversation.py
-```
-
-Open **research → Conversation**, then the folded `lookup` step. The example sends an email address and an API key, and both are hidden before they are stored. Redaction is best effort, so don't turn it on for data you can't keep.
-
-<p align="center"><img src="assets/conversation.png" alt="A conversation in which the email address and the API key are replaced by [redacted]" width="820"></p>
-
-### Look at the whole day
-
-**Analytics** covers up to 30 days: failures, p50, p95 and p99 latency, tokens, and an estimated cost if you enter your rates. Select a bar to open the traces behind it. This picture uses synthetic traffic with a two-hour problem in it.
-
-<p align="center"><img src="assets/analytics.png" alt="Trace volume, p95 latency and token usage by hour. Failures and latency rise together for two hours" width="820"></p>
-
-## Connect your own agent
+Open **Connect**, pick your framework, and copy the setup it shows. For Python, that is:
 
 ```python
 from tracelocal import Client
 
-with Client(names=["research", "lookup", "summarize"]) as client:
+with Client(names="*") as client:
     @client.trace("lookup", "TOOL")
     def lookup(query):
         return ["a document"]
 
-    @client.trace("research", "AGENT")
-    def research(question):
-        documents = lookup(question)
+    with client.span("research", "AGENT"):
+        lookup("What changed?")
         with client.span("summarize", "LLM") as usage:
-            usage.update(input_tokens=80, output_tokens=15)
-        return documents
-
-    research("What changed?")
+            usage.update(model="my-model", input_tokens=80, output_tokens=15)
 ```
-
-Names must also be on the server's `--allow-names` list. Others are shown as `operation`, so a name can't leak anything by accident. The launcher allows the names used in the examples.
 
 | You have | Use |
 |---|---|
-| Python code | The SDK above, for functions and coroutines |
-| LangChain | [Callbacks](GUIDE.md#langchain-callbacks) |
-| LangGraph | [The event adapter](GUIDE.md#langgraph-event-debugger), with checkpoints and interrupts |
-| Copilot CLI or Claude Code | [A launch command](GUIDE.md#github-copilot-cli-and-claude-code) from **Integrations** |
-| Ollama or LM Studio | [The gateway](GUIDE.md#local-ai-gateway-optional) |
-| Any OTLP exporter | [Protobuf traces](GUIDE.md#protocol-and-privacy-boundary) with an `x-tracelocal-key` header. Logs and metrics are not supported |
+| Google ADK | [Its own OpenTelemetry spans](examples/README.md#google-adk) |
+| LangGraph | [The stream adapter](GUIDE.md#langgraph), with checkpoints and pauses |
+| LangChain | [A callback](GUIDE.md#langchain) |
+| Claude Code or Copilot CLI | [A launch command](GUIDE.md#claude-code-and-github-copilot-cli) |
+| Ollama or LM Studio | [A local gateway](GUIDE.md#ollama-and-lm-studio-gateway), with no code changes |
+| Any OpenTelemetry exporter | [OTLP over HTTP or gRPC](GUIDE.md#opentelemetry) |
 
-Label releases with [projects and versions](GUIDE.md#projects-environments-and-agent-versions) to filter and compare them.
+The [examples](examples/README.md) include Google ADK and LangGraph agents that you can run now.
 
-## What stays on disk
+<p align="center"><img src="assets/session.png" alt="A LangGraph agent conversation in TraceLocal, with the list of runs on the left" width="820"></p>
 
-- **Metadata only by default:** IDs, approved labels, timing, status and token counts. No prompts or tool payloads.
-- **It expires.** Metadata is deleted after 30 days by default. Redacted content needs both the server and the client to opt in, and is deleted after 24 hours.
-- **Local only.** The HTTP (`4318`) and gRPC (`4317`) listeners accept connections from your own computer, and need a key.
-- **Not encrypted.** TraceLocal doesn't encrypt SQLite, so use disk encryption. Tracing locally doesn't change where your model runs, either.
+<p align="center"><img src="assets/session-graph.png" alt="Graph of a LangGraph agent: its steps, and the tools and models they call" width="820"></p>
 
-See [access, capture and retention](GUIDE.md#access-capture-and-retention) for key rotation, Keychain support and storage settings.
+## Questions
 
-## Develop
+**Is it an alternative to LangSmith or Langfuse?**
+For debugging on your own computer, yes. It has no team accounts, hosted storage, evaluations or alerts, so use one of those if you need them.
 
-```sh
-cargo test --locked
-uv pip install -e 'sdk/python[test]'
-cargo build --locked
-.venv/bin/python tests/integration.py
-```
+**Does anything leave my computer?**
+TraceLocal sends nothing out. It listens only on your own computer and needs a key. Your agent may still call a cloud model.
 
-The guide lists [every check and benchmark](GUIDE.md#integration-checks-and-benchmark), and how to [recreate the images](GUIDE.md#visual-review) in this README.
+**Are my prompts saved?**
+Only if you check **Include messages** when you connect an agent. They are then deleted after 24 hours. Emails and keys are hidden where detected, but some private text can get through.
+
+**How long are traces kept?**
+30 days by default. The database isn't encrypted, so use disk encryption.
+
+**How fast is it?**
+On an Apple M4 Pro, with 10 steps per run:
+
+| | 100,000 steps | 1,000,000 steps |
+|---|---:|---:|
+| Open one run | 0.1 ms | 0.2 ms |
+| 24-hour analytics, after new data | 132 ms | 1.7 s |
+| Memory, after opening Analytics | 27 MB | 86 MB |
+| Disk | 24 MB | about 210 MB |
+
+These are synthetic steps without messages. Repeat it with [`tests/footprint.py`](tests/footprint.py).
+
+## Limits and plans
+
+- The keys your agents use change when TraceLocal restarts, unless you start it with `--keychain`.
+- Search covers the latest 2,000 runs, and session IDs must be UUIDs.
+- The app is for macOS. The browser dashboard has only been tested there too.
+
+Next: signed downloads, deleting a single run, and comparing versions across many runs.
+
+See the [guide](GUIDE.md) for settings, privacy details, the API and development.

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { KeyActions } from "./Access";
+import { copyText, KeyActions } from "./Access";
 
 export const providers = { ollama: "Ollama", lmstudio: "LM Studio" };
 export type Provider = keyof typeof providers;
@@ -19,14 +19,14 @@ export function Gateway({data, localKey, explore}: {
   const [message, setMessage] = useState("");
   async function copy(value: string, label: string) {
     try {
-      await navigator.clipboard.writeText(value);
+      await copyText(value);
       setMessage(label + " copied");
     } catch {
       setMessage("Clipboard unavailable. Use your configured key and the base URL below.");
     }
   }
-  return <main className="gateway">
-    <section className="heading"><h1>Local AI gateway</h1>
+  return <div className="gateway">
+    <section className="heading"><h2>Local models</h2>
       <small>{data.port ? `Listening on 127.0.0.1:${data.port}` : "Gateway off"}</small>
     </section>
     <article>
@@ -43,7 +43,7 @@ export function Gateway({data, localKey, explore}: {
         <KeyActions session={localKey} scope="gateway" />
         <small role="status">{message}</small>
         <p>Only requests routed through these URLs are measured. The gateway processes content in memory and stores metadata only. Provider logging is separate.</p>
-      </> : <p>Start TraceLocal with <code>./TraceLocal.command --gateway</code> or add <code>--gateway-port 4320</code> to the server command.</p>}
+      </> : <p>Start TraceLocal with <code>./TraceLocal.command --gateway-port 4320</code>.</p>}
     </article>
     <article>
       <h2>Model performance</h2>
@@ -51,7 +51,7 @@ export function Gateway({data, localKey, explore}: {
       {data.models.length === 0 && <p className="profile">No model requests yet. Send a chat completion or embedding to a gateway URL.</p>}
       {data.models.map(m => <section key={`${m.source}:${m.model}`} className="model">
         <div className="heading"><strong>{providers[m.source]} · {m.model}</strong>
-          <button onClick={() => explore(m.source)}>Explore {providers[m.source]} traces</button>
+          <button onClick={() => explore(m.source)}>Show {providers[m.source]} runs</button>
         </div>
         <dl>
           <div><dt>Requests</dt><dd>{m.requests}</dd></div>
@@ -65,5 +65,5 @@ export function Gateway({data, localKey, explore}: {
       </section>)}
       <small>First text measures the first non-empty streamed text delta. Speed includes request latency. Missing measurements appear as —. For stream usage, request stream_options.include_usage.</small>
     </article>
-  </main>;
+  </div>;
 }

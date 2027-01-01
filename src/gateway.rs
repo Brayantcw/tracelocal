@@ -21,12 +21,14 @@ struct Gateway {
     client: Client,
     ports: [u16; 2],
     models: Arc<[String]>,
+    observe: bool,
     access: crate::access::Shared,
     sender: mpsc::Sender<Write>,
 }
 
 pub fn router(
     models: &[String],
+    observe: bool,
     ollama: u16,
     studio: u16,
     sender: mpsc::Sender<Write>,
@@ -41,6 +43,7 @@ pub fn router(
             .build()?,
         ports: [ollama, studio],
         models: Arc::from(models),
+        observe,
         access,
         sender,
     };
@@ -213,12 +216,12 @@ async fn forward(
     if method == Method::POST {
         let input: ModelRequest =
             serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
-        let model = g
-            .models
-            .iter()
-            .find(|m| **m == input.model)
-            .cloned()
-            .unwrap_or_else(|| "Unlisted model".into());
+        let model = if g.observe {
+            crate::content::label(&input.model)
+        } else {
+            let known = g.models.iter().find(|m| **m == input.model);
+            known.map_or_else(|| "Unlisted model".into(), String::clone)
+        };
         request = request
             .header(header::CONTENT_TYPE, "application/json")
             .body(body);

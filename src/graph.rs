@@ -44,12 +44,14 @@ pub struct GraphEvent {
 }
 
 impl GraphEvent {
-    pub fn parse(raw: &str, allowed: &HashSet<String>) -> Option<Self> {
+    pub fn parse(raw: &str, allowed: Option<&HashSet<String>>) -> Option<Self> {
         if raw.len() > 8192 {
             return None;
         }
         let mut event: Self = serde_json::from_str(raw).ok()?;
-        event.fields.retain(|name, _| allowed.contains(name));
+        event
+            .fields
+            .retain(|name, _| allowed.is_none_or(|a| a.contains(name)));
         Some(event)
     }
 }

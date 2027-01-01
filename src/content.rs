@@ -45,6 +45,77 @@ fn clean(value: &Json, depth: usize) -> Json {
     }
 }
 
+/// A step, tool or model name. Plain identifiers pass; anything with digits is filtered like message text.
+pub fn label(text: &str) -> String {
+    let line: String = text
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(120)
+        .collect();
+    if line
+        .bytes()
+        .any(|b| b.is_ascii_digit() || b == b'@' || b == b'=')
+    {
+        redact(&line)
+    } else {
+        line
+    }
+}
+
+/// Why a span failed: its status, its exception event, or its error type.
+pub fn failure(span: &Span) -> Option<String> {
+    let text = |attrs: &[opentelemetry_proto::tonic::common::v1::KeyValue], key: &str| {
+        attrs.iter().find(|a| a.key == key).and_then(|a| {
+            match a.value.as_ref()?.value.as_ref()? {
+                Value::StringValue(v) if !v.is_empty() => Some(v.clone()),
+                _ => None,
+            }
+        })
+    };
+    let reason = span
+        .status
+        .as_ref()
+        .map(|s| s.message.clone())
+        .filter(|m| !m.is_empty())
+        .or_else(|| {
+            let event = span.events.iter().rev().find(|e| e.name == "exception")?;
+            let kind = text(&event.attributes, "exception.type");
+            let message = text(&event.attributes, "exception.message");
+            match (kind, message) {
+                (Some(k), Some(m)) => Some(format!("{k}: {m}")),
+                (k, m) => k.or(m),
+            }
+        })
+        .or_else(|| text(&span.attributes, "error.type"))?;
+    let line: String = reason.lines().next()?.trim().chars().take(300).collect();
+    (!line.is_empty()).then(|| redact(&line))
+}
+
+/// The text parts of the last message, if it has the wanted role.
+fn last_message(raw: &str, role: &str) -> Vec<String> {
+    let Ok(Json::Array(messages)) = serde_json::from_str(raw) else {
+        return Vec::new();
+    };
+    let Some(message) = messages.last().filter(|m| m["role"] == role) else {
+        return Vec::new();
+    };
+    let parts = message.get("parts").unwrap_or(&message["content"]);
+    if let Some(text) = parts.as_str() {
+        return vec![text.into()];
+    }
+    parts
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["type"] == "text")
+        .filter_map(|p| p["content"].as_str().or_else(|| p["text"].as_str()))
+        .map(String::from)
+        .collect()
+}
+
 pub fn extract(span: &Span, source: &str) -> Option<String> {
     let mut entries = Vec::new();
     let mut budget = 16384;
@@ -63,6 +134,52 @@ pub fn extract(span: &Span, source: &str) -> Option<String> {
             entries.push(item);
         }
     };
+    // OpenInference flattens messages into numbered attributes. Keep the newest input only if a person sent it.
+    let attribute = |key: &str| {
+        span.attributes.iter().find(|a| a.key == key).and_then(|a| {
+            match a.value.as_ref()?.value.as_ref()? {
+                Value::StringValue(v) => Some(v.as_str()),
+                _ => None,
+            }
+        })
+    };
+    if source == "other" {
+        match attribute("openinference.span.kind") {
+            Some("LLM") => {
+                let newest = span
+                    .attributes
+                    .iter()
+                    .filter_map(|a| {
+                        a.key
+                            .strip_prefix("llm.input_messages.")?
+                            .split('.')
+                            .next()?
+                            .parse::<u32>()
+                            .ok()
+                    })
+                    .max();
+                if let Some(n) = newest
+                    && attribute(&format!("llm.input_messages.{n}.message.role")) == Some("user")
+                    && let Some(v) = attribute(&format!("llm.input_messages.{n}.message.content"))
+                {
+                    push("user", v);
+                }
+                if let Some(v) = attribute("llm.output_messages.0.message.content") {
+                    push("assistant", v);
+                }
+            }
+            Some("TOOL") => {
+                if let Some(v) = attribute("input.value") {
+                    push("arguments", v);
+                }
+                if let Some(v) = attribute("output.value") {
+                    push("result", v);
+                }
+            }
+            _ => {}
+        }
+    }
+    let agent = attribute("gen_ai.operation.name").is_some_and(|v| v.starts_with("invoke_"));
     for attr in &span.attributes {
         let Some(Value::StringValue(v)) = attr.value.as_ref().and_then(|a| a.value.as_ref()) else {
             continue;
@@ -72,6 +189,18 @@ pub fn extract(span: &Span, source: &str) -> Option<String> {
             ("other", "tracelocal.assistant") => push("assistant", v),
             ("other", "tracelocal.arguments") => push("arguments", v),
             ("other", "tracelocal.result") => push("result", v),
+            ("other", "gen_ai.input.messages") if !agent => {
+                for text in last_message(v, "user") {
+                    push("user", &text);
+                }
+            }
+            ("other", "gen_ai.output.messages") if !agent => {
+                for text in last_message(v, "assistant") {
+                    push("assistant", &text);
+                }
+            }
+            ("other", "gen_ai.tool.call.arguments") => push("arguments", v),
+            ("other", "gen_ai.tool.call.result") => push("result", v),
             ("claude", "user_prompt") if span.name == "claude_code.interaction" => push("user", v),
             ("claude", "response.model_output") => push("assistant", v),
             ("claude", "tool_input") => push("arguments", v),

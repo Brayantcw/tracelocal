@@ -1,15 +1,30 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 360" width="1280" height="360" font-family="Inter, -apple-system, 'Helvetica Neue', Arial, sans-serif">
-  <rect width="1280" height="360" fill="#10233b"/>
-  <text x="72" y="172" font-size="80" font-weight="700" letter-spacing="-2.5" fill="#fff">TraceLocal</text>
-  <text x="76" y="222" font-size="27" fill="#a9bdd3">See what your AI agent did.</text>
-  <text x="76" y="258" font-size="27" fill="#7be0c3">Traces stay on your machine.</text>
-  <g stroke="#24405f">
-    <path d="M660 62V298M796 62V298M932 62V298M1068 62V298M1204 62V298"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" font-family="Inter, -apple-system, 'Helvetica Neue', Arial, sans-serif">
+  <rect width="1280" height="640" fill="#10233b"/>
+  <g transform="translate(20 40) scale(.5)">
+  <path d="M512 300c130 0 212 84 212 214 0 66-14 118-40 172-32 66-92 124-172 124s-140-58-172-124c-26-54-40-106-40-172 0-130 82-214 212-214z" fill="#e39a54"/>
+  <path d="M512 360c-34 0-44 40-46 92-3 74-96 92-108 180-10 92 62 182 154 182s164-90 154-182c-12-88-105-106-108-180-2-52-12-92-46-92z" fill="#fff6ea"/>
+  <path d="M330 372c-82 14-140 96-150 196-8 82 8 160 62 168 62 8 92-70 104-150 10-70 26-130 24-180-2-22-16-38-40-34z" fill="#6b3f26"/>
+  <path d="M694 372c82 14 140 96 150 196 8 82-8 160-62 168-62 8-92-70-104-150-10-70-26-130-24-180 2-22 16-38 40-34z" fill="#6b3f26"/>
+  <path d="M318 374c0-128 82-196 194-196s194 68 194 196z" fill="#1fa187"/>
+  <path d="M366 374c0-116 44-196 146-196s146 80 146 196h-42c0-92-30-156-104-156s-104 64-104 156z" fill="#178570"/>
+  <path d="M512 178c-30-52-108-62-112-20-3 34 60 46 112 20zM512 178c30-52 108-62 112-20 3 34-60 46-112 20z" fill="#7be0c3"/>
+  <circle cx="512" cy="174" r="22" fill="#178570"/>
+  <path d="M226 418c12-54 84-84 286-84s274 30 286 84c4 20-18 26-42 18-66-22-150-32-244-32s-178 10-244 32c-24 8-46 2-42-18z" fill="#7be0c3"/>
+  <circle cx="404" cy="546" r="37" fill="#1d1512"/><circle cx="416" cy="533" r="12" fill="#fff"/>
+  <path d="M512 712v40m0 0c-14 26-52 26-66 4m66-4c14 26 52 26 66 4" stroke="#1d1512" stroke-width="16" stroke-linecap="round" fill="none"/>
+  <path d="M444 662c0-28 30-42 68-42s68 14 68 42c0 32-38 58-68 58s-68-26-68-58z" fill="#1d1512"/>
+  <path d="M736 654l104 124" stroke="#f5b83d" stroke-width="54" stroke-linecap="round"/>
+  <circle cx="648" cy="552" r="122" fill="#dff5f0" stroke="#f5b83d" stroke-width="34"/>
+  <circle cx="638" cy="556" r="60" fill="#1d1512"/><circle cx="659" cy="533" r="21" fill="#fff"/>
   </g>
-  <g font-size="17" font-weight="600" fill="#fff">
-    <rect x="660" y="76" width="544" height="38" rx="7" fill="#138a78"/><text x="676" y="101">agent</text>
-    <rect x="676" y="126" width="250" height="38" rx="7" fill="#7e57c2"/><text x="692" y="151">tool</text>
-    <rect x="676" y="176" width="176" height="38" rx="7" fill="#7e57c2"/><text x="692" y="201">tool</text>
-    <rect x="938" y="226" width="258" height="38" rx="7" fill="#4a72b8"/><text x="954" y="251">model</text>
+  <text x="500" y="222" font-size="92" font-weight="700" letter-spacing="-3" fill="#fff">TraceLocal</text>
+  <text x="504" y="284" font-size="33" fill="#a9bdd3">Follow the trail of every AI agent run.</text>
+  <text x="504" y="330" font-size="33" fill="#7be0c3">Local traces. No cloud, no Docker.</text>
+  <g font-size="22" font-weight="600" fill="#fff">
+    <rect x="72" y="480" width="1136" height="46" rx="9" fill="#1fa187"/><text x="92" y="511">agent</text>
+    <rect x="92" y="536" width="236" height="46" rx="9" fill="#4a72b8"/><text x="112" y="567">model</text>
+    <rect x="338" y="536" width="440" height="46" rx="9" fill="#7e57c2"/><text x="358" y="567">tool</text>
+    <rect x="788" y="536" width="180" height="46" rx="9" fill="#c8404b"/><text x="808" y="567">tool failed</text>
+    <rect x="978" y="536" width="220" height="46" rx="9" fill="#4a72b8"/><text x="998" y="567">model</text>
   </g>
 </svg>

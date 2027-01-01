@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Trace } from "./src";
+import type { Trace } from "./Trace";
 
 export type Release = {project:string; environment:string; version:string};
 export const unfiltered: Release = {project:"", environment:"", version:""};
@@ -41,8 +41,8 @@ export function Projects({catalog, session, refresh, explore}: {
       form.reset(); refresh();
     } catch { setMessage("Could not register this release. Check your session and labels."); }
   }
-  return <main className="projects">
-    <section className="heading"><h1>Projects</h1><small>{catalog.length} approved releases</small></section>
+  return <div className="projects">
+    <section className="heading"><h2>Projects</h2><small>{catalog.length} approved releases</small></section>
     <article><h2>Register a release</h2>
       <p>Use static, non-sensitive names. Only registered combinations are accepted. Labels organize traces, not access permissions.</p>
       <form onSubmit={e=>{e.preventDefault();register(e.currentTarget);}}>
@@ -54,13 +54,13 @@ export function Projects({catalog, session, refresh, explore}: {
       <small role="status">{message}</small>
     </article>
     <article><h2>Approved releases</h2>
-      <p>Use these labels with the Python SDK or choose a release under Integrations. Earlier traces stay unassigned.</p>
+      <p>Use these labels with the Python SDK or choose a release under Connect. Earlier traces stay unassigned.</p>
       {catalog.map(r=><section className="model" key={tag(r)}>
-        <div className="heading"><strong>{tag(r)}</strong><button onClick={()=>explore(r)}>View traces</button></div>
+        <div className="heading"><strong>{tag(r)}</strong><button onClick={()=>explore(r)}>View runs</button></div>
         <code>Client(project="{r.project}", environment="{r.environment}", version="{r.version}")</code>
       </section>)}
     </article>
-  </main>;
+  </div>;
 }
 
 type Step = {name:string;kind:string;calls:number;duration:number;failed:number;input:number;output:number;unknown:number};
@@ -77,7 +77,7 @@ export function Compare({runs, swap, close}: {runs:Comparison; swap:()=>void; cl
   const labels = {duration:"Latency (ms)",calls:"Model calls",tools:"Tool calls",input:"Input tokens",output:"Output tokens"};
   const names = [...new Set(runs.flatMap(r=>r.steps.map(s=>`${s.kind} · ${s.name}`)))];
   return <main className="projects compare">
-    <section className="heading"><h1>Compare traces</h1><div className="actions"><button onClick={swap}>Swap sides</button><button onClick={close}>Back to traces</button></div></section>
+    <section className="heading"><h1>Compare runs</h1><div className="actions"><button onClick={swap}>Swap sides</button><button onClick={close}>Back to runs</button></div></section>
     <article>
       <div className="compare-row"><strong>Run</strong>{runs.map(({trace:t},i)=><div key={t.trace_id}>
         <small>{i===0?"BASELINE":"CANDIDATE"}</small><strong>{tag(t)}</strong>
@@ -95,7 +95,7 @@ export function Compare({runs, swap, close}: {runs:Comparison; swap:()=>void; cl
       <p>Changes are candidate minus baseline. Tokens include model and embedding calls only.</p>
       {numbers.some(n=>n.unknown>0) && <p className="error">Some calls have incomplete or unknown usage. Token differences may be partial.</p>}
     </article>
-    <article><h2>Operation differences</h2><p>Counts and summed durations by kind and approved name. Parallel operations may overlap.</p>
+    <article><h2>Operation differences</h2><p>Counts and summed durations by kind and name. Parallel operations may overlap.</p>
       {!names.length && <p>No model, tool, embedding or retrieval calls recorded.</p>}
       {names.map(name=><div className="compare-row" key={name}><strong>{name}</strong>{runs.map(r=>{
         const step=r.steps.find(s=>`${s.kind} · ${s.name}`===name);
