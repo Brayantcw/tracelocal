@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.png" alt="TraceLocal, local tracing for AI agents. A beagle detective with a magnifying glass above a trace with an agent, two model calls and a failed tool" width="820">
+  <img src="assets/beagle-banner.png" alt="TraceLocal, local tracing for AI agents. A beagle detective with a magnifying glass above a trace with an agent, two model calls and a failed tool" width="820">
 </p>
 
 <h1 align="center">TraceLocal: local tracing and debugging for AI agents</h1>
