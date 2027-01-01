@@ -12,9 +12,10 @@ use std::sync::{
 };
 
 #[derive(Clone)]
-pub struct Capture {
+pub struct Settings {
     pub access: crate::access::Shared,
     pub enabled: Arc<AtomicBool>,
+    pub error_type_only: Arc<AtomicBool>,
 }
 
 #[derive(Deserialize)]
@@ -22,24 +23,44 @@ pub struct Toggle {
     enabled: bool,
 }
 
-pub async fn saved_capture(db: &SqlitePool) -> sqlx::Result<bool> {
-    let saved: Option<String> =
-        sqlx::query_scalar("SELECT value FROM settings WHERE name='capture'")
-            .fetch_optional(db)
-            .await?;
+pub async fn saved(db: &SqlitePool, name: &str) -> sqlx::Result<bool> {
+    let saved: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE name=?")
+        .bind(name)
+        .fetch_optional(db)
+        .await?;
     Ok(saved.as_deref() == Some("on"))
+}
+
+async fn save(db: &SqlitePool, name: &str, enabled: bool) -> Result<(), StatusCode> {
+    sqlx::query(
+        "INSERT INTO settings VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value",
+    )
+    .bind(name)
+    .bind(if enabled { "on" } else { "off" })
+    .execute(db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(())
+}
+
+pub async fn set_error_type_only(
+    State(db): State<SqlitePool>,
+    Extension(settings): Extension<Settings>,
+    Json(toggle): Json<Toggle>,
+) -> Result<StatusCode, StatusCode> {
+    save(&db, "error_type_only", toggle.enabled).await?;
+    settings
+        .error_type_only
+        .store(toggle.enabled, Ordering::Relaxed);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn set_capture(
     State(db): State<SqlitePool>,
-    Extension(capture): Extension<Capture>,
+    Extension(capture): Extension<Settings>,
     Json(toggle): Json<Toggle>,
 ) -> Result<StatusCode, StatusCode> {
-    sqlx::query("INSERT INTO settings VALUES('capture',?) ON CONFLICT(name) DO UPDATE SET value=excluded.value")
-        .bind(if toggle.enabled { "on" } else { "off" })
-        .execute(&db)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    save(&db, "capture", toggle.enabled).await?;
     capture.access.lock().unwrap().set_capture(toggle.enabled);
     capture.enabled.store(toggle.enabled, Ordering::Relaxed);
     Ok(StatusCode::NO_CONTENT)
@@ -98,9 +119,11 @@ pub struct Run {
 
 // Only the newest traces are grouped and searched, so this stays quick with a long history.
 const RUNS: &str = "
-WITH recent AS MATERIALIZED (
-    SELECT trace_id, start FROM traces
+WITH scoped AS NOT MATERIALIZED (
+    SELECT * FROM traces
     WHERE (?1='' OR project=?1) AND (?2='' OR environment=?2) AND (?3='' OR version=?3)
+), recent AS MATERIALIZED (
+    SELECT trace_id, start FROM scoped
     ORDER BY start DESC LIMIT 2000
 ), groups AS MATERIALIZED (
     SELECT coalesce(m.session_id, r.trace_id) AS gid, m.session_id, max(r.start) AS latest
@@ -112,7 +135,7 @@ WITH recent AS MATERIALIZED (
     GROUP BY gid ORDER BY latest DESC LIMIT 100
 ), members AS MATERIALIZED (
     SELECT g.gid, t.* FROM groups g CROSS JOIN session_traces m ON m.session_id=g.session_id
-        CROSS JOIN traces t ON t.trace_id=m.trace_id
+        CROSS JOIN scoped t ON t.trace_id=m.trace_id
     UNION ALL
     SELECT g.gid, t.* FROM groups g CROSS JOIN traces t ON t.trace_id=g.gid WHERE g.session_id IS NULL
 ), totals AS MATERIALIZED (

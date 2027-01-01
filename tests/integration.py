@@ -48,7 +48,7 @@ class Integration(unittest.TestCase):
         os.environ["TRACELOCAL_KEY"] = self.key
         os.environ["TRACELOCAL_CAPTURE_KEY"] = self.capture_key
         options = [] if self._testMethodName in ("test_locked_server", "test_messages_switch") else ["--allow-redacted"]
-        if self._testMethodName == "test_observed_names":
+        if self._testMethodName in ("test_observed_names", "test_error_type_only"):
             options.append("--observe-names")
         server = subprocess.Popen([
             "target/debug/tracelocal", "--db", str(self.directory / "db"),
@@ -133,6 +133,45 @@ class Integration(unittest.TestCase):
         self.assertEqual(self.request("/api/v1/messages", key=token, method="DELETE")[0], 204)
         self.assertEqual(db.execute("SELECT count(*) FROM spans WHERE content IS NOT NULL").fetchone()[0], 0)
         self.assertEqual(len(json.loads(self.request("/api/v1/runs")[1])), 2)
+
+    def test_error_type_only(self):
+        token = self.request("/api/v1/login", b"", self.admin)[1].decode()
+        path = "/api/v1/error-type-only"
+        self.assertEqual(self.request(path, b"{}", self.read_key)[0], 401)
+
+        def switch(enabled):
+            conn = http.client.HTTPConnection("127.0.0.1", self.http, timeout=3)
+            conn.request("POST", path, json.dumps({"enabled": enabled}),
+                         {"x-tracelocal-key": token, "content-type": "application/json"})
+            self.assertEqual(conn.getresponse().status, 204)
+            conn.close()
+            self.assertEqual(json.loads(self.request("/api/v1/access")[1])["error_type_only"], enabled)
+
+        switch(True)
+        with Client(port=self.http, names=["agent"], capture="redacted") as client:
+            with self.assertRaises(ValueError), client.span("agent", "AGENT"):
+                raise ValueError(MARKER)
+        run, = json.loads(self.request("/api/v1/runs")[1])
+        self.assertEqual(run["error"], "ValueError")
+        req = ExportTraceServiceRequest()
+        spans = req.resource_spans.add().scope_spans.add().spans
+        now = time.time_ns()
+        for i in (1, 2):
+            span = spans.add(name="agent", trace_id=b"x" * 16, span_id=bytes([i]) * 8,
+                             start_time_unix_nano=now + i * 1000, end_time_unix_nano=now + 10000)
+            span.status.code = 2
+            span.status.message = MARKER
+            event = span.events.add(name="exception")
+            event.attributes.add(key="exception.message").value.string_value = MARKER
+        event.attributes.add(key="exception.type").value.string_value = "demo.Timeout"
+        self.assertEqual(self.request("/v1/traces", req.SerializeToString())[0], 200)
+        switch(False)
+        steps = self.read("/" + (b"x" * 16).hex())
+        self.assertEqual([s.get("error") for s in steps], [None, "demo.Timeout"])
+        self.assertTrue(all(s["failed"] for s in steps))
+        with sqlite3.connect(self.directory / "db") as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM spans WHERE error LIKE ?",
+                                        ("%" + MARKER + "%",)).fetchone()[0], 0)
 
     def test_observed_names(self):
         """Names, models and failure reasons as Google ADK reports them, without approving each one."""
@@ -424,6 +463,36 @@ class Integration(unittest.TestCase):
             self.assertEqual(model["name"], "Model request")
         for file in self.directory.iterdir():
             self.assertNotIn(MARKER.encode(), file.read_bytes())
+
+    def test_session_release_filter(self):
+        sid = secrets.token_hex(16)
+        for version, tokens in [("v1", 10), ("v1", 20), ("v2", 40)]:
+            with Client(port=self.http, session_id=sid, capture="redacted",
+                        project="booking", environment="local", version=version) as client:
+                with client.span("agent", "AGENT") as turn:
+                    turn["user"] = f"Turn {tokens}"
+                    with client.span("lookup", "LLM") as model:
+                        model["input_tokens"] = tokens
+
+        def rows(path):
+            status, data = self.request("/api/v1/" + path)
+            self.assertEqual(status, 200)
+            return json.loads(data)
+
+        query = "?project=booking&environment=local&version=v1"
+        session = "sessions/other-" + sid
+        run, = rows("runs" + query)
+        self.assertEqual((run["version"], run["traces"], run["tokens"]), ("v1", 2, 30))
+        turns = rows(session + query)
+        self.assertEqual([t["tokens"] for t in turns], [20, 10])
+        self.assertEqual(run["trace_id"], turns[0]["trace_id"])
+        steps = rows(session + "/steps" + query)
+        self.assertEqual({s["trace_id"] for s in steps}, {t["trace_id"] for t in turns})
+        history = rows(session + "/history" + query)
+        self.assertEqual([json.loads(s["content"])[0]["body"] for s in history], ["Turn 20", "Turn 10"])
+        self.assertEqual(rows("runs" + query + "&q=Turn%2040"), [])
+        self.assertEqual(rows(session + "?environment=qa"), [])
+        self.assertEqual(rows("runs")[0]["tokens"], 70)
 
     def test_sessions(self):
         sid = secrets.token_hex(16)

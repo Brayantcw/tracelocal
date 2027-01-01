@@ -8,7 +8,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 from tracelocal import Client
 from cli_samples import analytics_samples, samples
 
@@ -41,6 +41,10 @@ def capture(output, executable, gateway=False):
             page.get_by_text("Connect", exact=True).click()
             page.get_by_text("Waiting for your first run", exact=False).wait_for()
             page.get_by_text("Settings", exact=True).click()
+            types = page.get_by_role("switch", name="Save only error types")
+            expect(types).not_to_be_checked()
+            types.click()
+            expect(types).to_be_checked()
             page.get_by_text("Sign out", exact=True).click()
             page.get_by_label("Dashboard key").wait_for()
             link = url + "/#launch=" + os.environ["TRACELOCAL_LAUNCH_CODE"]
@@ -185,10 +189,15 @@ def capture(output, executable, gateway=False):
             assert "example-secret" not in page.locator("article .json").inner_text()
             search.fill("no such run")
             page.get_by_text("No matches in", exact=False).wait_for()
+            assert not page.locator(".detail h2").count()
             page.get_by_text("Clear filters", exact=True).click()
-            demo.wait_for()
+            demo.click()
+            page.locator(".turn").nth(1).wait_for()
+            assert page.locator(".turn").count() == 2
             page.get_by_text("1 with failures", exact=True).click()
+            page.locator(".turn").nth(5).wait_for()
             assert run.count() == 1
+            assert run.get_attribute("aria-pressed") == "true"
             page.screenshot(path=output / "failed.png", full_page=True)
             page.locator(".chips").get_by_text("All", exact=True).click()
             nav.get_by_text("Connect", exact=True).click()
@@ -359,7 +368,8 @@ def capture(output, executable, gateway=False):
             page.get_by_text("Coding assistants", exact=True).click()
             page.get_by_label("Include messages", exact=False).check()
             page.locator("header nav").get_by_text("Settings", exact=True).click()
-            switch = page.get_by_role("switch")
+            expect(page.get_by_role("switch", name="Save only error types")).to_be_checked()
+            switch = page.get_by_role("switch", name="Save messages that agents send")
             assert switch.get_attribute("aria-checked") == "false"  # choosing is not enough: no key was copied
             page.evaluate("""() => { navigator.clipboard.write = async items => { await (await items[0].getType('text/plain')).text(); } }""")
             page.locator("header nav").get_by_text("Connect", exact=True).click()
@@ -368,9 +378,9 @@ def capture(output, executable, gateway=False):
             page.get_by_text("Copy terminal setup with key").click()
             page.get_by_text("Terminal setup, including your key, copied.").wait_for()
             page.locator("header nav").get_by_text("Settings", exact=True).click()
-            page.locator("[role=switch][aria-checked=true]").wait_for()
+            expect(switch).to_be_checked()
             switch.click()
-            page.locator("[role=switch][aria-checked=false]").wait_for()
+            expect(switch).not_to_be_checked()
             page.screenshot(path=output / "locked.png")
             browser.close()
         finally:

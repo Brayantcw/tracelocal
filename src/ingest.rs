@@ -28,6 +28,7 @@ pub struct Collector {
     pub models: Arc<HashSet<String>>,
     pub fields: Arc<HashSet<String>>,
     pub capture: Arc<AtomicBool>,
+    pub error_type_only: Arc<AtomicBool>,
     /// Keep names and failure reasons as reported, after filtering, instead of only approved names.
     pub observe: bool,
     pub names: Arc<HashSet<String>>,
@@ -190,7 +191,10 @@ impl Collector {
                         }
                     }
                     if self.observe && row.failed {
-                        row.error = crate::content::failure(&s);
+                        row.error = crate::content::failure(
+                            &s,
+                            self.error_type_only.load(Ordering::Relaxed),
+                        );
                     }
                     let tool = s.attributes.iter().find_map(|a| {
                         match a.value.as_ref()?.value.as_ref()? {

@@ -129,7 +129,7 @@ function App() {
     </main>
     : <main className="page"><h1>Settings</h1>
       <article><h2>Messages</h2><MessageSettings session={key} policy={policy} agents={latest} connect={connect} changed={() => setRetry(n => n + 1)} /></article>
-      <article><h2>Storage</h2><p>Everything stays on this Mac. Runs are deleted after {policy.days} days and messages after 24 hours.</p></article>
+      <article><h2>Storage</h2><p>Everything stays on this Mac. Each trace is deleted {policy.days} days after its last new step arrives. Messages expire after 24 hours.</p></article>
       <Projects catalog={catalog} session={key} refresh={() => setRetry(n => n + 1)} explore={r => { setLabels(r); setSource(""); go("Runs"); }} />
       <article><h2>Session</h2><button className="cta" onClick={signOut}>Sign out</button></article>
     </main>}

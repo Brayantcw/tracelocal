@@ -9,10 +9,10 @@ export function MessageSettings({ session, policy, changed, agents, connect }: {
   const [sure, setSure] = useState(false);
   const [notice, setNotice] = useState("");
   const on = policy.capture;
-  async function send(method: string, body?: object) {
+  async function send(method: string, body?: object, path = "messages") {
     setBusy(true); setNotice("");
     try {
-      const response = await fetch("/api/v1/messages", { method, body: body && JSON.stringify(body),
+      const response = await fetch(`/api/v1/${path}`, { method, body: body && JSON.stringify(body),
         headers: { "x-tracelocal-key": session, "Content-Type": "application/json" } });
       if (!response.ok) throw Error();
       if (method === "DELETE") setNotice("Saved messages deleted.");
@@ -31,6 +31,12 @@ export function MessageSettings({ session, policy, changed, agents, connect }: {
       {r.messages ? <span className="good">✓ Sent messages</span> : <button className="cta" onClick={connect}>No messages · Show setup</button>}</li>)}</ul></>}
     {sure ? <div className="bar"><button className="danger" disabled={busy} onClick={() => send("DELETE")}>Delete all saved messages</button><button className="cta" onClick={() => setSure(false)}>Cancel</button></div>
       : <button className="link" onClick={() => setSure(true)}>Delete saved messages…</button>}
+    <h2>Failure details</h2>
+    <div className="switch"><strong id="error-types">Save only error types</strong>
+      <button role="switch" aria-checked={policy.error_type_only} aria-labelledby="error-types" disabled={busy}
+        onClick={() => send("POST", { enabled: !policy.error_type_only }, "error-type-only")} /></div>
+    <p>Error descriptions can contain private text even when message saving is off. Turn this on to omit descriptions from new failures.
+      If the agent sends no type, only the failure status is kept. Existing records are unchanged.</p>
     <small role="status">{notice}</small>
   </>;
 }

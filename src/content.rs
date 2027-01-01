@@ -66,7 +66,7 @@ pub fn label(text: &str) -> String {
 }
 
 /// Why a span failed: its status, its exception event, or its error type.
-pub fn failure(span: &Span) -> Option<String> {
+pub fn failure(span: &Span, type_only: bool) -> Option<String> {
     let text = |attrs: &[opentelemetry_proto::tonic::common::v1::KeyValue], key: &str| {
         attrs.iter().find(|a| a.key == key).and_then(|a| {
             match a.value.as_ref()?.value.as_ref()? {
@@ -75,13 +75,23 @@ pub fn failure(span: &Span) -> Option<String> {
             }
         })
     };
+    let exception = || span.events.iter().rev().find(|e| e.name == "exception");
+    if type_only {
+        let kind = text(&span.attributes, "error.type")
+            .or_else(|| text(&exception()?.attributes, "exception.type"))?;
+        return (kind.len() <= 300
+            && kind
+                .chars()
+                .all(|c| c.is_alphanumeric() || "._:$-/".contains(c)))
+        .then(|| redact(&kind));
+    }
     let reason = span
         .status
         .as_ref()
         .map(|s| s.message.clone())
         .filter(|m| !m.is_empty())
         .or_else(|| {
-            let event = span.events.iter().rev().find(|e| e.name == "exception")?;
+            let event = exception()?;
             let kind = text(&event.attributes, "exception.type");
             let message = text(&event.attributes, "exception.message");
             match (kind, message) {
