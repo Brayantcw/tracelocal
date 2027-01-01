@@ -18,12 +18,10 @@ def run():
     env = {**os.environ, "TRACELOCAL_ADMIN_KEY": key, "TRACELOCAL_READ_KEY":secrets.token_hex(24),
            "TRACELOCAL_KEY":secrets.token_hex(24),
            "TRACELOCAL_CAPTURE_KEY":secrets.token_hex(24)}
-    names = Path("desktop/collector.args").read_text().splitlines()[1]
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
         server = subprocess.Popen([
             "target/release/tracelocal", "--db", f"{tmp}/demo.sqlite", "--http-port", "0",
-            "--grpc-port", "0", "--allow-names", names, "--allow-fields", "message,pending,result,reply",
-            "--allow-models", "qwen2.5:0.5b", "--allow-redacted",
+            "--grpc-port", "0", "--observe-names", "--allow-redacted",
         ], env=env, stdout=subprocess.PIPE, text=True)
         try:
             url = server.stdout.readline().split()[1]
@@ -37,9 +35,9 @@ def run():
                 conn.request("GET", "/api/v1/" + path, headers={"x-tracelocal-key": env["TRACELOCAL_READ_KEY"]})
                 return json.load(conn.getresponse())
 
-            session, = read("sessions")
+            session, = read("runs")
             print(session)
-            assert session["count"] == 2 and session["failures"] == 0 and session["tokens"] > 0
+            assert session["traces"] == 2 and session["failures"] == 0 and session["tokens"] > 0
             traces = read("sessions/" + session["session_id"])
             for trace, name in zip(traces, ["Reserve table", "Check availability"], strict=True):
                 spans = read("traces/" + trace["trace_id"])

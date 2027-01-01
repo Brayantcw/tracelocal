@@ -1,3 +1,4 @@
+import icon from "../assets/icon.svg";
 import { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { Policy } from "./Access";
@@ -95,7 +96,7 @@ function App() {
     setPage(next); setDrill(where); setError(""); scrollTo(0, 0);
   }
   const connect = () => { setTab("Agents"); go("Connect"); };
-  if (connecting || !key) return <><header><b>TraceLocal</b></header>
+  if (connecting || !key) return <><header><b><img src={icon} alt="" />TraceLocal</b></header>
     {error && <p role="alert" className="error">{error}</p>}
     {connecting ? <p role="status" className="connecting">Connecting to TraceLocal…</p> : <form onSubmit={e => {
       e.preventDefault(); signIn(String(new FormData(e.currentTarget).get("key")).trim());
@@ -109,7 +110,7 @@ function App() {
         <button>Connect</button></details>
     </form>}</>;
   return <>
-    <header><b>TraceLocal</b>
+    <header><b><img src={icon} alt="" />TraceLocal</b>
       <nav>{pages.map(name => <button key={name} aria-pressed={page === name} onClick={() => go(name)}>{name}</button>)}</nav>
     </header>
     {error && page !== "Runs" && <p role="alert" className="error">{error}</p>}

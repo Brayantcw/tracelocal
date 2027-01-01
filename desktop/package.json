@@ -4,6 +4,7 @@
   "scripts": {
     "build": "tauri build --bundles app",
     "dev": "tauri dev",
+    "icon": "tauri icon ../assets/icon.svg -o ../target/icons && cp ../target/icons/icon.icns ../target/icons/icon.png src-tauri/icons/",
     "dmg": "tauri build --bundles app,dmg"
   },
   "devDependencies": {

@@ -43,7 +43,7 @@ export function Gateway({data, localKey, explore}: {
         <KeyActions session={localKey} scope="gateway" />
         <small role="status">{message}</small>
         <p>Only requests routed through these URLs are measured. The gateway processes content in memory and stores metadata only. Provider logging is separate.</p>
-      </> : <p>Start TraceLocal with <code>./TraceLocal.command --gateway</code> or add <code>--gateway-port 4320</code> to the server command.</p>}
+      </> : <p>Start TraceLocal with <code>./TraceLocal.command --gateway-port 4320</code>.</p>}
     </article>
     <article>
       <h2>Model performance</h2>

@@ -36,7 +36,7 @@ impl Collector {
             return Ok((None, code));
         }
         let mut command = Command::new(binary);
-        command.args(include_str!("../../collector.args").lines());
+        command.arg("--observe-names");
         let (collector, code) = Self::start(command, ORIGIN)?;
         Ok((Some(collector), code))
     }

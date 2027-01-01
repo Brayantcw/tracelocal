@@ -140,6 +140,7 @@ async fn ui(uri: axum::http::Uri) -> Result<Response, StatusCode> {
     let mime = match file.rsplit('.').next() {
         Some("js") => "text/javascript",
         Some("css") => "text/css",
+        Some("svg") => "image/svg+xml",
         _ => "text/html",
     };
     Ok(Response::builder().header("content-type", mime)
@@ -227,6 +228,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let listener = TcpListener::bind(("127.0.0.1", port)).await?;
         let router = gateway::router(
             &opts.allow_models,
+            opts.observe_names,
             opts.ollama_port,
             opts.lmstudio_port,
             collector.sender.clone(),
@@ -291,7 +293,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             access: access.clone(),
             enabled: capture,
         }))
-        .route("/api/v1/sessions", get(storage::sessions))
         .route("/api/v1/sessions/{id}", get(storage::turns))
         .route("/api/v1/sessions/{id}/steps", get(storage::steps))
         .route("/api/v1/sessions/{id}/history", get(storage::history))

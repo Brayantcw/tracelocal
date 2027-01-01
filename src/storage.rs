@@ -1,6 +1,6 @@
 use axum::{
     Json,
-    extract::{Path, Query, State},
+    extract::{Path, State},
     http::StatusCode,
 };
 use serde::Serialize;
@@ -474,45 +474,6 @@ pub async fn gateway(
         GROUP BY source, json_extract(gateway,'$.model') ORDER BY requests DESC, source, model")
         .fetch_all(&db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(serde_json::json!({"port":port,"models":models})))
-}
-
-#[derive(FromRow, Serialize)]
-pub struct Session {
-    session_id: String,
-    name: String,
-    source: String,
-    start: i64,
-    end: i64,
-    count: i64,
-    tokens: i64,
-    failures: i64,
-}
-
-#[derive(serde::Deserialize)]
-pub struct SessionQuery {
-    include: Option<String>,
-}
-
-pub async fn sessions(
-    State(db): State<SqlitePool>,
-    Query(query): Query<SessionQuery>,
-) -> Result<Json<Vec<Session>>, StatusCode> {
-    sqlx::query_as(
-        // A session is named after its first trace.
-        "SELECT latest.*, (SELECT name FROM session_traces m JOIN traces USING(trace_id)
-            WHERE m.session_id=latest.session_id AND m.source=latest.source
-            ORDER BY traces.start, trace_id LIMIT 1) AS name
-        FROM (SELECT session_id, source, min(start) AS start, max(end) AS end,
-            count(*) AS count, sum(tokens) AS tokens, sum(failed) AS failures
-            FROM session_traces JOIN traces USING(trace_id)
-            GROUP BY session_id, source ORDER BY session_id=? DESC, end DESC, session_id LIMIT 100) latest
-        ORDER BY latest.end DESC, latest.session_id",
-    )
-    .bind(query.include)
-    .fetch_all(&db)
-    .await
-    .map(Json)
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 pub async fn history(

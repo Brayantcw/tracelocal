@@ -1,7 +1,0 @@
---allow-names
-research,lookup,summarize,Booking agent,Booking agent: search,Booking agent: confirm,Find table,Confirm table,Read request,Check availability,Reserve table,Write reply,Local Qwen,Await confirmation,ReAct agent,call_model,tools,get_weather,tools_condition,Joke approval,generate_topics,generate_joke,approve,invoke_workflow weather_agent,invoke_agent weather_agent,execute_tool get_weather,execute_tool (merged),generate_content ollama_chat/qwen2.5:0.5b,invoke_workflow text_workflow,invoke_node make_uppercase,invoke_node reverse_string,invoke_node count_characters,invoke_node join_results,invoke_node aggregate
---allow-fields
-message,pending,result,reply,messages,topic,subjects,jokes,approved
---allow-models
-qwen2.5:0.5b,text-embedding-nomic-embed-text-v1.5,ollama_chat/qwen2.5:0.5b
---observe-names

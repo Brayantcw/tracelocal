@@ -72,7 +72,7 @@ class Client:
         variable = "TRACELOCAL_CAPTURE_KEY" if capture == "redacted" else "TRACELOCAL_KEY"
         self._key = os.environ.get(variable, "")
         if len(self._key) < 32 or not self._key.isascii() or not self._key.isalnum():
-            raise ValueError(f"Set {variable} to the scoped key from Integrations")
+            raise ValueError(f"Set {variable} to the key from Connect in the dashboard")
         self._current = contextvars.ContextVar("tracelocal_span", default=None)
         self._jobs = queue.Queue(maxsize=512 if capture == "redacted" else 4096)
         self._lock = threading.Lock()

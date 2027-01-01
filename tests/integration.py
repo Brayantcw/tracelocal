@@ -428,7 +428,7 @@ class Integration(unittest.TestCase):
     def test_sessions(self):
         sid = secrets.token_hex(16)
         path = "/api/v1/sessions"
-        self.assertEqual(self.request(path, key="")[0], 401)
+        self.assertEqual(self.request("/api/v1/runs", key="")[0], 401)
         with Client(port=self.http, session_id=sid, capture="redacted") as client:
             for n in range(2):
                 with client.span("agent", "AGENT") as turn:
@@ -440,8 +440,8 @@ class Integration(unittest.TestCase):
             resource.resource.attributes.add(key="session.id").value.string_value = sid
         for _ in range(2):
             self.assertEqual(self.request("/v1/traces", req.SerializeToString())[0], 200)
-        groups = json.loads(self.request(path)[1])
-        self.assertEqual({g["source"]: g["count"] for g in groups}, {"other": 2, "claude": 1, "copilot": 1})
+        groups = json.loads(self.request("/api/v1/runs")[1])
+        self.assertEqual({g["source"]: g["traces"] for g in groups}, {"other": 2, "claude": 1, "copilot": 1})
         session = path + "/other-" + sid
         turns = json.loads(self.request(session)[1])
         self.assertEqual(len(turns), 2)
@@ -466,19 +466,6 @@ class Integration(unittest.TestCase):
         self.assertEqual(sum(s["expires"] == 0 for s in expired), 2)
         self.assertEqual(sum(s["expires"] is None for s in expired), 2)
         self.assertEqual(len(json.loads(self.request(session)[1])), 2)
-
-    def test_include_older_session(self):
-        with sqlite3.connect(self.directory / "db") as db:
-            db.executemany("""INSERT INTO spans
-                (trace_id,id,parent,name,kind,start,end,failed,input,output,session_id)
-                VALUES (?, 'root', '', 'agent', 'agent', ?, ?, 0, 0, 0, ?)""",
-                [(str(i), i, i + 1, f"other-{i:032x}") for i in range(101)])
-        oldest = f"other-{0:032x}"
-        recent = json.loads(self.request("/api/v1/sessions")[1])
-        self.assertNotIn(oldest, [s["session_id"] for s in recent])
-        selected = json.loads(self.request("/api/v1/sessions?include=" + oldest)[1])
-        self.assertEqual(selected[:-1], recent[:99])
-        self.assertEqual(selected[-1]["session_id"], oldest)
 
     def test_redacted_cli(self):
         req = ExportTraceServiceRequest.FromString(samples("private"))
