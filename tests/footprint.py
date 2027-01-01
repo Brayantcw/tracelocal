@@ -1,11 +1,13 @@
-"""Measure startup, memory, disk use and read latency at 100,000 and 1,000,000 spans.
+"""Measure startup, memory, disk use and read latency at 10k, 100k and 1M spans.
 
 Uses the release executable, a temporary database and free ports. It never
 touches a running TraceLocal or its traces. Takes about a minute.
 """
+import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import http.client
+import json
 import os
 from pathlib import Path
 import random
@@ -20,6 +22,8 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTrace
 
 EXE = Path("target/release/tracelocal").resolve()
 SPANS = 10  # per trace: one agent, three tools, six model calls
+SIZES = (10_000, 100_000, 1_000_000)
+SAMPLES = 5
 KEYS = {"TRACELOCAL_KEY": secrets.token_hex(24), "TRACELOCAL_READ_KEY": secrets.token_hex(24)}
 
 
@@ -81,23 +85,31 @@ def report(name, samples):
     print(f"  {name:<34} median {statistics.median(samples):7.1f} ms   worst {samples[-1]:7.1f} ms   n={len(samples)}")
 
 
-def reads(port, now, serial):
+def reads(port, now, total):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
     trace = (1).to_bytes(16).hex()
     report("latest 100 traces", [call(conn, "GET", "/api/v1/traces")[1] for _ in range(20)])
+    report("latest 100 runs", [call(conn, "GET", "/api/v1/runs")[1] for _ in range(10)])
     report("one trace", [call(conn, "GET", "/api/v1/traces/" + trace)[1] for _ in range(20)])
-    cold, cached = [], []
-    for i in range(8):
-        # A write invalidates the report cache, so the next read computes everything.
-        call(conn, "POST", "/v1/traces", payload(serial + i, 1, now))
-        cold.append(call(conn, "GET", "/api/v1/analytics?hours=24")[1])
-        cached.append(call(conn, "GET", "/api/v1/analytics?hours=24")[1])
+    cold, cached, retry = [], [], []
+    for i in range(total - SAMPLES, total):
+        batch = payload(i, 1, now)
+        call(conn, "POST", "/v1/traces", batch)
+        for timings in (cold, cached, retry):
+            if timings is retry:
+                call(conn, "POST", "/v1/traces", batch)
+            data, elapsed = call(conn, "GET", "/api/v1/analytics?hours=24")
+            summary = json.loads(data)["summary"]
+            if summary["traces"] != i + 1 or summary["models"] != 6 * (i + 1):
+                raise RuntimeError(f"Incorrect analytics after {i + 1} traces: {summary}")
+            timings.append(elapsed)
     report("24-hour analytics, recomputed", cold)
     report("24-hour analytics, cached", cached)
+    report("24-hour analytics, after retry", retry)
     conn.close()
 
 
-def measure():
+def measure(sizes):
     with tempfile.TemporaryDirectory() as tmp:
         starts = []
         for i in range(10):
@@ -128,22 +140,31 @@ def measure():
             watcher.start()
             try:
                 stored = 0
-                for total in (10_000, 100_000):
-                    batches = [payload(n, 50, now) for n in range(stored, total, 50)]
+                for size in sizes:
+                    total = size // SPANS
+                    # The reads below add the last few traces one by one.
+                    end = total - SAMPLES
+                    batches = [payload(n, min(50, end - n), now) for n in range(stored, end, 50)]
                     start = time.perf_counter()
                     with ThreadPoolExecutor(4) as pool:
                         list(pool.map(send, batches))
                     elapsed = time.perf_counter() - start
-                    added, stored = (total - stored) * SPANS, total
-                    size = sum(p.stat().st_size for p in Path(tmp).glob("footprint.sqlite*") if p.suffix != ".sqlite-shm")
-                    print(f"{total * SPANS:,} spans in {total:,} traces")
-                    print(f"  wrote {added:,} in {elapsed:.2f}s ({added / elapsed:,.0f} spans/s)   disk {size / 1e6:.0f} MB")
-                    reads(port, now, 10**9 + total)
-                    print(f"  memory {usage(pid)[0]:.0f} MB now, {peak[0]:.0f} MB peak so far")
+                    added, stored = (end - stored) * SPANS, total
+                    print(f"{size:,} spans in {total:,} traces")
+                    print(f"  wrote {added:,} in {elapsed:.2f}s ({added / elapsed:,.0f} spans/s)")
+                    reads(port, now, total)
+                    disk = sum(p.stat().st_size for p in Path(tmp).glob("footprint.sqlite*") if p.suffix != ".sqlite-shm")
+                    print(f"  disk {disk / 1e6:.0f} MB")
+                    current = usage(pid)[0]
+                    peak[0] = max(peak[0], current)
+                    print(f"  memory {current:.0f} MB now, {peak[0]:.0f} MB peak so far")
             finally:
                 done.set()
                 watcher.join()
 
 
 if __name__ == "__main__":
-    measure()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--max-spans", type=int, choices=SIZES, default=SIZES[-1])
+    args = parser.parse_args()
+    measure([size for size in SIZES if size <= args.max_spans])

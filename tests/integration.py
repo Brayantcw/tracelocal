@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import closing
 import http.client
 import json
 import os
@@ -169,7 +170,7 @@ class Integration(unittest.TestCase):
         steps = self.read("/" + (b"x" * 16).hex())
         self.assertEqual([s.get("error") for s in steps], [None, "demo.Timeout"])
         self.assertTrue(all(s["failed"] for s in steps))
-        with sqlite3.connect(self.directory / "db") as db:
+        with closing(sqlite3.connect(self.directory / "db")) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM spans WHERE error LIKE ?",
                                         ("%" + MARKER + "%",)).fetchone()[0], 0)
 
@@ -305,11 +306,14 @@ class Integration(unittest.TestCase):
         self.assertEqual(self.request(path + "?source=unknown")[0], 400)
         self.assertIsNone(json.loads(self.request(path)[1])["summary"])
         body = analytics_samples()
-        for _ in range(2):
-            self.assertEqual(self.request("/v1/traces", body)[0], 200)
+        self.assertEqual(self.request("/v1/traces", body)[0], 200)
         report = json.loads(self.request(path + "?source=copilot")[1])
         total = report["summary"]
+        # Retrying the same export must not discard the cached report and its time window.
+        self.assertEqual(self.request("/v1/traces", body)[0], 200)
         self.assertEqual(json.loads(self.request(path + "?source=copilot")[1]), report)
+        self.assertEqual([r["duration"] for r in report["outliers"]["duration"]],
+                         [120000, 119000, 118000, 117000, 116000])
         self.assertEqual((total["traces"], total["failures"]), (120, 10))
         self.assertEqual((total["p50"], total["p95"], total["p99"]), (60, 114, 119))
         self.assertEqual((total["input"], total["output"]), (72600, 2400))
